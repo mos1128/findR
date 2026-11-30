@@ -17,6 +17,18 @@ Findr 是一款手机端个人长程记忆与检索应用。解决三类低频�
 
 ---
 
+## 🖼️ 界面预览
+
+![随手录入与自动整理](docs/images/01-capture-stream.jpg)
+
+![大白话秒查与高亮核查](docs/images/02-locate-search.jpg)
+
+![L3 整库推理裁决](docs/images/03-l3-advice.jpg)
+
+![本地优先与开源自配](docs/images/04-local-open-source.jpg)
+
+---
+
 ## ✨ 特性
 
 - 📸 **多模态录入** - 拍照 / 连拍 / 相册 / 语音 / 文字 / 纯文本文件，可同时使用（边拍边说）
