@@ -119,7 +119,14 @@ flutter build apk --target-platform android-arm64
 4. 推送到分支 (`git push origin feature/AmazingFeature`)
 5. 开启 Pull Request
 
-> 代码提交前请确保 `flutter analyze` 与 `flutter test` 均通过（基线：core 339 条 + app 179 条）。
+> 代码提交前请确保 `flutter analyze` 与 `flutter test` 均通过（基线：core 339 条 + app 181 条）。
+
+---
+
+## 🙏 致谢
+
+- [SenseVoice](https://github.com/FunAudioLLM/SenseVoice) - 提供多语言端侧语音识别模型能力
+- [LinuxDo](https://linux.do) - 感谢社区的支持与交流
 
 ---
 
