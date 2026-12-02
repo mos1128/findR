@@ -53,19 +53,33 @@ String buildP1User(String? transcript) => render(p1User, {
 });
 
 /// 把卡片已确认的结构化字段渲染成「既定事实」清单。
-String describeCardFields(MemoryCard card) {
+String describeCardFields(MemoryCard card, {String? categoryName, bool includeDesc = false}) {
   final lines = <String>[];
   void push(String label, String? value) {
     if (value != null && value.isNotEmpty) lines.add('- $label：$value');
   }
 
-  // 这里不推「分类」那一行 —— 它**恒为 no-op**，
-  // 两个分支都算不出值（注释写着「分类名由调用方按 id 解析，这里不注入」）。
-  // 这里照实不注入，并把那行的意图留在这条注释里。
+  push('分类', categoryName);
   push('实体名', card.entity);
   push('位置', card.pathNames);
+  if (includeDesc) push('描述', card.desc);
   push('标签', card.tags?.join('、'));
   push('步骤', card.steps?.map((s) => s.text).join('；'));
+  return lines.join('\n');
+}
+
+/// 把卡片补充对话记录渲染为纯文本时间线。
+String formatCardMessagesForPrompt(List<CardMessage> messages) {
+  if (messages.isEmpty) return '';
+  final lines = <String>[];
+  for (final m in messages) {
+    final roleLabel = switch (m.role) {
+      CardMessageRole.user => '用户',
+      CardMessageRole.assistant => '助手',
+      CardMessageRole.system => '系统记录',
+    };
+    lines.add('$roleLabel：${m.content}');
+  }
   return lines.join('\n');
 }
 
@@ -73,11 +87,39 @@ String describeCardFields(MemoryCard card) {
 ///
 /// 把用户已确认的字段作为既定事实注入，避免模型又按自己的理解改写回去。
 /// 只取回 desc，其余字段以用户编辑后的为准；文案权威在本文件。
-String buildRegenerateDescUser(MemoryCard card) {
-  final base = buildP1User(card.transcript);
+String buildRegenerateDescUser(
+  MemoryCard card, {
+  List<CardMessage> messages = const <CardMessage>[],
+}) {
+  final buf = StringBuffer(buildP1User(card.transcript));
+  final history = formatCardMessagesForPrompt(messages);
+  if (history.isNotEmpty) {
+    buf.write('\n\n补充对话与修改记录：\n$history');
+  }
   final locked = describeCardFields(card);
-  if (locked.isEmpty) return base;
-  return '$base\n\n用户已确认以下字段，请视为既定事实，不要改动，只重新生成 desc：\n$locked';
+  if (locked.isNotEmpty) {
+    buf.write('\n\n用户已确认以下字段，请视为既定事实，不要改动，只重新生成 desc：\n$locked');
+  }
+  return buf.toString();
+}
+
+/// 卡片补充对话模式的用户消息：原始口述 + 当前卡片字段快照 + 历史对话与变更。
+String buildCardChatUser(
+  MemoryCard card,
+  List<CardMessage> history, {
+  String? categoryName,
+}) {
+  final buf = StringBuffer(buildP1User(card.transcript));
+  final snapshot = describeCardFields(card, categoryName: categoryName, includeDesc: true);
+  if (snapshot.isNotEmpty) {
+    buf.write('\n\n当前卡片已整理字段：\n$snapshot');
+  }
+  final dialog = formatCardMessagesForPrompt(history);
+  if (dialog.isNotEmpty) {
+    buf.write('\n\n补充对话与修改记录（按时间先后，最后一条为最新输入）：\n$dialog');
+  }
+  buf.write('\n\n请结合以上信息更新卡片字段并输出 JSON；对话未提及要改动的既有字段请尽量保持。');
+  return buf.toString();
 }
 
 String buildP2System({

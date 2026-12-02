@@ -195,6 +195,7 @@ final class BackupManifest {
     required this.categories,
     required this.locations,
     required this.aliases,
+    this.cardMessages = const <CardMessage>[],
     required this.settings,
     required this.media,
     this.apiKeys,
@@ -210,6 +211,7 @@ final class BackupManifest {
     categories: _listOf(json['categories'], BackupCategory.fromJson),
     locations: _listOf(json['locations'], BackupLocation.fromJson),
     aliases: _listOf(json['aliases'], BackupAlias.fromJson),
+    cardMessages: _listOf(json['cardMessages'], cardMessageFromJson),
     settings: (json['settings'] as Map?)?.cast<String, Object?>() ?? <String, Object?>{},
     // ⚠️ **null 与空数组在这里语义不同**：老包可能压根没有 `media` 键
     // （「清单里有 media 字段」与「一个媒体都没有」正是靠这个区分），
@@ -233,6 +235,7 @@ final class BackupManifest {
   final List<BackupCategory> categories;
   final List<BackupLocation> locations;
   final List<BackupAlias> aliases;
+  final List<CardMessage> cardMessages;
 
   /// 非机密设置（**绝不含 Key / 生物锁**）。
   final Map<String, Object?> settings;
@@ -261,6 +264,7 @@ final class BackupManifest {
     categories: categories,
     locations: locations,
     aliases: aliases,
+    cardMessages: cardMessages,
     settings: settings,
     media: mediaList,
     apiKeys: apiKeys,
@@ -277,6 +281,7 @@ final class BackupManifest {
     categories: categories,
     locations: locations,
     aliases: aliases,
+    cardMessages: cardMessages,
     settings: settings,
     media: media,
     apiKeys: keys,
@@ -294,6 +299,7 @@ final class BackupManifest {
     'categories': categories.map((c) => c.toJson()).toList(),
     'locations': locations.map((l) => l.toJson()).toList(),
     'aliases': aliases.map((a) => a.toJson()).toList(),
+    if (cardMessages.isNotEmpty) 'cardMessages': cardMessages.map(cardMessageToJson).toList(),
     'settings': settings,
     'media': (media ?? const <MediaEntryMeta>[]).map((m) => m.toJson()).toList(),
     // 没带 Key 就**完全不写这个键** —— 老包与「关掉开关导出的包」形状一致，
@@ -301,6 +307,24 @@ final class BackupManifest {
     if (apiKeys != null) 'apiKeys': apiKeys,
   };
 }
+
+Map<String, Object?> cardMessageToJson(CardMessage m) => <String, Object?>{
+  'id': m.id,
+  'cardId': m.cardId,
+  'role': m.role.wire,
+  'content': m.content,
+  if (m.summary != null) 'summary': m.summary,
+  'createdAt': m.createdAt,
+};
+
+CardMessage cardMessageFromJson(Map<String, Object?> json) => CardMessage(
+  id: (json['id'] ?? '').toString(),
+  cardId: (json['cardId'] ?? '').toString(),
+  role: CardMessageRole.fromWire((json['role'] ?? 'user').toString()),
+  content: (json['content'] ?? '').toString(),
+  summary: json['summary'] as String?,
+  createdAt: (json['createdAt'] ?? '').toString(),
+);
 
 /// 卡片 → manifest 里的 JSON 对象。
 ///

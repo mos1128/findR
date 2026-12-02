@@ -910,48 +910,51 @@ class _ToastState extends State<_Toast> with SingleTickerProviderStateMixin {
                   child: Center(
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 520),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: Spacing.four,
-                          vertical: 10,
-                        ),
-                        decoration: BoxDecoration(
-                          color: c.toast,
-                          borderRadius: BorderRadius.circular(Radii.xl),
-                          boxShadow: <BoxShadow>[
-                            BoxShadow(
-                              color: const Color(0xFF000000).withValues(
-                                alpha: 0.16,
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: Spacing.four,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: c.toast,
+                            borderRadius: BorderRadius.circular(Radii.xl),
+                            boxShadow: <BoxShadow>[
+                              BoxShadow(
+                                color: const Color(0xFF000000).withValues(
+                                  alpha: 0.16,
+                                ),
+                                blurRadius: 24,
+                                offset: const Offset(0, 6),
                               ),
-                              blurRadius: 24,
-                              offset: const Offset(0, 6),
-                            ),
-                          ],
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Icon(
-                              widget.error
-                                  ? Icons.error_outline_rounded
-                                  : Icons.check_rounded,
-                              size: 16,
-                              // 图标只靠形状区分，不上色：反色底上红色只剩 3:1，看不清不如不涂
-                              color: c.toastText,
-                            ),
-                            const SizedBox(width: Spacing.two),
-                            Flexible(
-                              child: Text(
-                                widget.message,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w500,
-                                  height: 1.4,
-                                  color: c.toastText,
+                            ],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Icon(
+                                widget.error
+                                    ? Icons.error_outline_rounded
+                                    : Icons.check_rounded,
+                                size: 16,
+                                // 图标只靠形状区分，不上色：反色底上红色只剩 3:1，看不清不如不涂
+                                color: c.toastText,
+                              ),
+                              const SizedBox(width: Spacing.two),
+                              Flexible(
+                                child: Text(
+                                  widget.message,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                    height: 1.4,
+                                    color: c.toastText,
+                                  ),
                                 ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),

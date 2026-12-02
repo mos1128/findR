@@ -106,6 +106,7 @@ BuiltManifest buildManifest(
       categories: _readCategories(db),
       locations: _readLocations(db),
       aliases: _readAliases(db),
+      cardMessages: listAllCardMessages(db),
       settings: listSettings(db)
         ..removeWhere((key, _) => deviceLocalSettingKeys.contains(key)),
       media: const <MediaEntryMeta>[],
@@ -169,6 +170,7 @@ ImportReport mergeManifest(SqliteDriver db, BackupManifest manifest) {
     final categoryIdMap = _mergeCategories(db, manifest.categories, acc);
     final locationIdMap = _mergeLocations(db, manifest.locations, acc);
     _mergeCards(db, manifest, categoryIdMap, locationIdMap, acc);
+    _mergeCardMessages(db, manifest.cardMessages);
     _mergeAliases(db, manifest.aliases, acc);
     _mergeSettings(db, manifest.settings, acc);
   });
@@ -419,6 +421,19 @@ void _mergeCards(
   // manifest 里没有的卡片保持原样 —— 增量导入「不删除本地任何数据」，这里刻意什么都不做
 }
 
+void _mergeCardMessages(SqliteDriver db, List<CardMessage> incoming) {
+  for (final m in incoming) {
+    final cardExists = db.prepare('SELECT id FROM cards WHERE id = ?').get(<Object?>[m.cardId]);
+    if (cardExists == null) continue;
+    db
+        .prepare(
+          'INSERT OR IGNORE INTO card_messages (id, card_id, role, content, meta, created_at) '
+          'VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .run(<Object?>[m.id, m.cardId, m.role.wire, m.content, m.summary, m.createdAt]);
+  }
+}
+
 void _mergeAliases(SqliteDriver db, List<BackupAlias> incoming, ReportAcc acc) {
   for (final a in incoming) {
     // (kind, name) 唯一约束：导入包里与本地重名的别名会被 IGNORE 掉，这符合「保留本地」
@@ -463,6 +478,7 @@ void _deleteUserSettings(SqliteDriver db) {
 /// 顺序按外键依赖：别名 → 卡片 → 位置 → 分类；位置的自引用在整表删除时由 SQLite 统一检查。
 void clearAllUserData(SqliteDriver db) {
   db.transaction(() {
+    db.exec('DELETE FROM card_messages');
     db.exec('DELETE FROM aliases');
     db.exec('DELETE FROM cards');
     db.exec('DELETE FROM locations');

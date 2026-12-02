@@ -740,5 +740,46 @@ void main() {
         throwsA(predicate((Object e) => e.toString().contains('标识不符'))),
       );
     });
+
+    test('card_messages 随备份完整导出与恢复（旧包缺此字段也能导入）', () {
+      final src = makeDb();
+      addTearDown(src.close);
+      insertCard(src, makeCard(id: 'c1', transcript: '布洛芬'));
+      appendCardMessage(
+        src,
+        cardId: 'c1',
+        role: CardMessageRole.assistant,
+        content: '放在哪个房间？',
+        now: DateTime.utc(2026, 11, 1, 10),
+      );
+      appendCardMessage(
+        src,
+        cardId: 'c1',
+        role: CardMessageRole.user,
+        content: '衣帽间白色抽屉盒',
+        now: DateTime.utc(2026, 11, 1, 10, 1),
+      );
+
+      final built = buildManifest(src, currentSchemaVersion(src), DateTime.utc(2026, 11, 1, 12));
+      expect(built.manifest.cardMessages, hasLength(2));
+
+      final roundtrip = BackupManifest.fromJson(built.manifest.toJson());
+      final dst = makeDb();
+      addTearDown(dst.close);
+      mergeManifest(dst, roundtrip);
+
+      final restored = listCardMessages(dst, 'c1');
+      expect(restored, hasLength(2));
+      expect(restored.first.role, CardMessageRole.assistant);
+      expect(restored.last.content, '衣帽间白色抽屉盒');
+
+      // 再次导入保持幂等
+      mergeManifest(dst, roundtrip);
+      expect(listCardMessages(dst, 'c1'), hasLength(2));
+
+      // 清空用户数据同时清空 card_messages
+      clearAllUserData(dst);
+      expect(listAllCardMessages(dst), isEmpty);
+    });
   });
 }

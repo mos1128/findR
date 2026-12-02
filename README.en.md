@@ -27,7 +27,7 @@ Snap a photo or speak a note, and Findr organizes the rest—sorting categories,
 - **Capture Anytime, Even Offline**: Notes and media are saved to your device immediately and processed automatically once you are back online. Vision analysis can be turned off per capture to save tokens and triggered later in one tap.
 - **On-Device Offline Speech Recognition**: Built-in SenseVoice transcription works offline on your phone without an API key, alongside optional cloud ASR support.
 - **Find Items or Ask for Advice**: Ask "Where is my passport?" for fast on-device search with automatic fallback and a summarized answer; ask "What should I pack?" to have the model review your library and group items into *Essential / Situational / Missing*.
-- **Automatic Organization, Fully Editable**: Extracts items, categories, hierarchical locations (*Room -> Furniture -> Container*), and step checklists. Missing details trigger inline follow-up questions; categories, locations, and all four prompts can be customized.
+- **Automatic Organization, Fully Editable**: Extracts items, categories, hierarchical locations (*Room -> Furniture -> Container*), and step checklists. Missing details can be clarified via multi-turn follow-up chat in the card detail view; categories, locations, and all four prompts can be customized.
 - **No Accounts, Bring Your Own Model**: No sign-up, no hosted backend, and no subscriptions. Supports Anthropic, OpenAI Chat Completions, and OpenAI Responses protocols (DeepSeek, Qwen, Kimi, OpenAI, Anthropic, etc.), with keys stored in the system keystore.
 - **One-Tap Backup & Archiving**: Export or import complete `.findrpack` backups (incremental merge or full restore, including media and model settings), plus archiving and batch management.
 - **In-App Updates**: Check and install updates from GitHub or Gitee, with customizable GitHub mirror acceleration and automatic fallback.
@@ -35,7 +35,7 @@ Snap a photo or speak a note, and Findr organizes the rest—sorting categories,
 ## Usage Notes
 
 - **Capture & Voice**: The bottom dock switches between typing and hold-to-speak (shared across capture and search). Plain-text files are treated identically to typed text; oversized files are explicitly rejected instead of silently truncated.
-- **Parsing & Follow-ups**: Successfully parsed cards enter the library directly without a manual approval step. Cards that still fail after retry keep their original content with a pending badge; answering a follow-up question merges the reply into the card and re-runs structuring.
+- **Parsing & Follow-ups**: Successfully parsed cards enter the library directly without a manual approval step. Cards that still fail after retry keep their original content with a pending badge; follow-up questions and updates run in a dedicated multi-turn chat tab that preserves Q&A history and field-change summaries without mutating the original transcript, while manual edits are logged as context for future turns.
 - **Archiving**: Archived cards are hidden from the memory stream and search results without being deleted. They can be restored or permanently removed under *Settings -> Data & Maintenance -> Archived*.
 
 ## Getting Started

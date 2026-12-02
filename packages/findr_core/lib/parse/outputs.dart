@@ -129,6 +129,7 @@ final class P1Output {
     this.confidence,
     this.missing = const <String>[],
     this.ask = '',
+    this.reply = '',
   });
 
   /// 必须来自已有分类，判定不出则 null。
@@ -162,6 +163,9 @@ final class P1Output {
 
   /// 需要向用户补问的一句话；不追问时是空串。
   final String ask;
+
+  /// 补充对话模式下给用户的简短自然语言回复；常规 P1 录入时为空串。
+  final String reply;
 }
 
 /// 裁决里「模型指向某张卡」的一次引用。

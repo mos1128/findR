@@ -123,6 +123,7 @@ class CardRow extends StatelessWidget {
     this.highlight = false,
     this.note,
     this.onTap,
+    this.onTapAsk,
     this.onLongPress,
     this.trailing,
     this.leading,
@@ -145,6 +146,7 @@ class CardRow extends StatelessWidget {
   final String? note;
 
   final VoidCallback? onTap;
+  final VoidCallback? onTapAsk;
   final VoidCallback? onLongPress;
 
   /// 行尾的附加操作（归档列表的「恢复」就是这一个）。
@@ -310,36 +312,40 @@ class CardRow extends StatelessWidget {
                       ],
                       if (card.ask != null && card.ask!.isNotEmpty) ...<Widget>[
                         const SizedBox(height: Spacing.two),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: c.badgeConfirmBg,
-                            borderRadius: BorderRadius.circular(Radii.sm),
-                          ),
-                          child: Row(
-                            children: <Widget>[
-                              Icon(
-                                Icons.help_outline_rounded,
-                                size: 14,
-                                color: c.badgeConfirm,
-                              ),
-                              const SizedBox(width: Spacing.one),
-                              Expanded(
-                                child: Text(
-                                  '想确认：${card.ask}',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    height: 1.35,
-                                    color: c.badgeConfirm,
+                        GestureDetector(
+                          onTap: onTapAsk ?? onTap,
+                          behavior: HitTestBehavior.opaque,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: c.badgeConfirmBg,
+                              borderRadius: BorderRadius.circular(Radii.sm),
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                Icon(
+                                  Icons.help_outline_rounded,
+                                  size: 14,
+                                  color: c.badgeConfirm,
+                                ),
+                                const SizedBox(width: Spacing.one),
+                                Expanded(
+                                  child: Text(
+                                    '想确认：${card.ask}',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      height: 1.35,
+                                      color: c.badgeConfirm,
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ],

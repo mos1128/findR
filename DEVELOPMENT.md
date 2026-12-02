@@ -64,7 +64,7 @@ magic "FINDR" (5 字节) + 版本 u16 (=1) + 标准 ZIP
 - 设置项与 API Key 两种模式都全量覆盖：备份里没有的设置键回默认值（`update_check_at` / `update_latest_tag` 这类设备本地状态除外，始终保留本机值），备份里没有的 Key 清空本机
 
 ### 数据库
-- 表：`cards` / `locations` / `categories` / `aliases` / `settings` / FTS 影子表
+- 表：`cards` / `card_messages` / `locations` / `categories` / `aliases` / `settings` / FTS 影子表
 - DDL 在 `findr_core/lib/db/schema.dart`，逐条 exec
 - **SQLite 删列必须重建整张表** → 退役功能优先保留列、只摘读写
 - `cards.vision_requested` 保存每条录入的图片分析选择，队列与重试优先使用它；旧卡片为 NULL 时才使用设置默认值，主动「补分析图片」仍可带图。

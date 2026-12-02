@@ -186,18 +186,31 @@ final class UnderstandingError extends UnderstandingResult {
 
 /// 拿到了结构化字段。
 final class UnderstandingParsed extends UnderstandingResult {
-  const UnderstandingParsed({required this.fields, required this.usedImages});
+  const UnderstandingParsed({
+    required this.fields,
+    required this.usedImages,
+    this.reply = '',
+    this.usage,
+  });
 
   final ParsedCardFields fields;
 
   /// 本次真的把图送出去了 —— 落库时据此决定要不要置「已分析」。
   final bool usedImages;
+
+  /// 补充对话模式下模型的自然语言回复；常规理解时为空串。
+  final String reply;
+
+  final ChatUsage? usage;
 }
 
 Future<UnderstandingResult> runUnderstanding(
   AdvanceDeps deps,
   MemoryCard card, {
   required bool vision,
+  String? userPromptOverride,
+  String? knownQueryOverride,
+  String? extraSystem,
 }) async {
   final images = card.images ?? const <String>[];
   final text = card.transcript;
@@ -207,9 +220,13 @@ Future<UnderstandingResult> runUnderstanding(
       ? images.take(maxImages).toList()
       : const <String>[];
 
+  final hasUserText =
+      (userPromptOverride != null && userPromptOverride.trim().isNotEmpty) ||
+      (text != null && text.isNotEmpty);
+
   // 关掉图片分析 + 没有文字 ⇒ 没有任何可抽取的信息源。
   // 这里不能去调 P1：buildP1User 的兜底文案会与「不发图」自相矛盾，模型容易开始编。
-  if ((text == null || text.isEmpty) && imagesToSend.isEmpty) {
+  if (!hasUserText && imagesToSend.isEmpty) {
     return const UnderstandingPlain();
   }
 
@@ -222,31 +239,39 @@ Future<UnderstandingResult> runUnderstanding(
       parts.add(ImagePart(mime: data.mime, base64: data.base64));
     }
   }
-  parts.add(TextPart(buildP1User(text)));
+  parts.add(TextPart(userPromptOverride ?? buildP1User(text)));
 
   // 两种「仅文本」变体的文案不同
   final TextOnlyMode? textOnly = !visionSupported
       ? TextOnlyMode.unsupported
       : (images.isNotEmpty && imagesToSend.isEmpty ? TextOnlyMode.off : null);
 
-  final system = buildP1System(
+  final baseSystem = buildP1System(
     categories: formatCategoriesForPrompt(listCategories(deps.db)),
     locations: formatLocationsForPrompt(listLocations(deps.db)),
-    known: formatKnownItemsForPrompt(listKnownItems(deps.db, text ?? '')),
+    known: formatKnownItemsForPrompt(
+      listKnownItems(deps.db, knownQueryOverride ?? text ?? ''),
+    ),
     textOnly: textOnly,
     body: readPromptBody(deps.db, PromptId.p1),
   );
+  final system = (extraSystem != null && extraSystem.isNotEmpty)
+      ? '$baseSystem\n\n$extraSystem'
+      : baseSystem;
   Future<ChatResponse> call(String extra) => deps.llm.chat(
     ChatRequest(system: system + extra, parts: parts, temperature: 0.1),
     deps.cfg,
   );
 
   ParseResult<P1Output> parsed;
+  ChatUsage? usage;
   try {
     final first = await call('');
+    usage = first.usage;
     parsed = parseModelJson(first.text, P1OutputSchema.tryParse);
     if (parsed is! ParseOk<P1Output>) {
       final second = await call('\n\n注意：只输出一个合法 JSON 对象，不要任何多余文字。');
+      usage = usage == null ? second.usage : usage + second.usage;
       parsed = parseModelJson(second.text, P1OutputSchema.tryParse);
     }
   } catch (e) {
@@ -272,6 +297,8 @@ Future<UnderstandingResult> runUnderstanding(
 
   return UnderstandingParsed(
     usedImages: imagesToSend.isNotEmpty,
+    reply: out.reply,
+    usage: usage,
     fields: ParsedCardFields(
       categoryId: categoryId,
       entity: out.entity,
@@ -316,11 +343,12 @@ enum AdvanceOutcome {
 }
 
 final class AdvanceResult {
-  const AdvanceResult({required this.card, required this.outcome, this.error});
+  const AdvanceResult({required this.card, required this.outcome, this.error, this.usage});
 
   final MemoryCard card;
   final AdvanceOutcome outcome;
   final String? error;
+  final ChatUsage? usage;
 }
 
 /// 推进一张草稿卡：待转写 → 转写 → 理解 → 入库。
@@ -392,11 +420,13 @@ Future<AdvanceResult> advanceCard(
     case UnderstandingError(:final error):
       markRetry(deps.db, cardId, error, clock());
       return AdvanceResult(card: reload(), outcome: AdvanceOutcome.retry, error: error);
-    case UnderstandingParsed(:final fields, :final usedImages):
-      applyParseResult(deps.db, cardId, fields, clock(), idGen: deps.idGenerator);
+    case UnderstandingParsed(:final fields, :final usedImages, :final usage):
+      final now = clock();
+      applyParseResult(deps.db, cardId, fields, now, idGen: deps.idGenerator);
+      ensureAskMessage(deps.db, cardId, fields.ask, now, idGen: deps.idGenerator);
       // 本次真的把图送出去了才算「已分析」，否则卡片要一直带着「未分析」角标
       if (usedImages) setVisionAnalyzed(deps.db, cardId, true, clock());
-      return AdvanceResult(card: reload(), outcome: AdvanceOutcome.activated);
+      return AdvanceResult(card: reload(), outcome: AdvanceOutcome.activated, usage: usage);
   }
 }
 

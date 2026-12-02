@@ -287,3 +287,41 @@ final class AliasEntry {
   final String? cardId;
   final String? locationId;
 }
+
+/// 卡片补充对话的消息角色。
+enum CardMessageRole {
+  user('user'),
+  assistant('assistant'),
+  system('system');
+
+  const CardMessageRole(this.wire);
+  final String wire;
+
+  static CardMessageRole fromWire(String raw) => switch (raw) {
+    'user' => CardMessageRole.user,
+    'assistant' => CardMessageRole.assistant,
+    'system' => CardMessageRole.system,
+    _ => throw FormatException('未知的对话角色: $raw'),
+  };
+}
+
+/// 单张卡片的补充对话 / 系统变更记录。
+final class CardMessage {
+  const CardMessage({
+    required this.id,
+    required this.cardId,
+    required this.role,
+    required this.content,
+    this.summary,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String cardId;
+  final CardMessageRole role;
+  final String content;
+
+  /// 该轮对话顺带产出的字段变更摘要（例如「已更新：位置 → 衣帽间/第二层」），无变更时为 null。
+  final String? summary;
+  final String createdAt;
+}

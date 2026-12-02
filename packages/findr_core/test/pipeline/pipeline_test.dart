@@ -698,15 +698,26 @@ void main() {
     expect(r.outcome, AdvanceOutcome.activated);
 
     final card = getCard(db, 'c1')!;
-    expect(card.transcript, '布洛芬和感冒药放在一起\n衣帽间');
+    // 补充对话写入独立消息表，不再污染原始 transcript
+    expect(card.transcript, '布洛芬和感冒药放在一起');
     expect(card.ask, isNull);
     expect(card.pathNames, '衣帽间/白色抽屉盒/第二层');
+
+    final msgs = listCardMessages(db, 'c1');
+    expect(msgs.map((m) => m.role).toList(), <CardMessageRole>[
+      CardMessageRole.assistant,
+      CardMessageRole.user,
+      CardMessageRole.assistant,
+    ]);
+    expect(msgs[0].content, '布洛芬和感冒药是收在哪个柜子或抽屉里？');
+    expect(msgs[1].content, '衣帽间');
+    expect(msgs[2].summary, contains('位置 → 衣帽间/白色抽屉盒/第二层'));
 
     // 关键点：模型确实看到了「感冒药在哪」这条既有事实
     expect(llm.requests.single.system, contains('感冒药 → 衣帽间/白色抽屉盒/第二层'));
   });
 
-  test('回答追问时理解失败：答案留在原文里，不丢也不重问', () async {
+  test('回答追问时理解失败：答案留在对话记录里，不丢也不重问', () async {
     final db = makeDb();
     insertCard(
       db,
@@ -723,8 +734,67 @@ void main() {
     expect(r.outcome, AdvanceOutcome.retry);
 
     final card = getCard(db, 'c1')!;
-    expect(card.transcript, '布洛芬和感冒药放在一起\n衣帽间');
+    expect(card.transcript, '布洛芬和感冒药放在一起');
     expect(card.ask, isNull);
+    final msgs = listCardMessages(db, 'c1');
+    expect(msgs.map((m) => m.role).toList(), <CardMessageRole>[
+      CardMessageRole.assistant,
+      CardMessageRole.user,
+    ]);
+    expect(msgs.last.content, '衣帽间');
+  });
+
+  test('多轮补充对话保留完整问答历史与后续追问', () async {
+    final db = makeDb();
+    insertCard(
+      db,
+      makeCard(
+        id: 'c1',
+        status: CardStatus.active,
+        entity: '备用钥匙',
+        transcript: '备用钥匙收起来了',
+        ask: '收在哪个房间？',
+      ),
+    );
+    final llm = FakeLlmAdapter([
+      p1(<String, Object?>{
+        'entity': '备用钥匙',
+        'path': <Object?>['书房'],
+        'path_matched': false,
+        'desc': '备用钥匙放在书房。',
+        'reply': '已记下在书房，具体在哪个抽屉或盒子里？',
+        'ask': '具体在书房哪个抽屉或盒子里？',
+      }),
+      p1(<String, Object?>{
+        'entity': '备用钥匙',
+        'path': <Object?>['书房', '书桌', '左侧抽屉'],
+        'path_matched': false,
+        'desc': '备用钥匙放在书房书桌左侧抽屉里。',
+        'reply': '好的，已更新到书房书桌左侧抽屉。',
+        'ask': '',
+      }),
+    ]);
+
+    final r1 = await chatWithCard(deps(db: db, llm: llm), 'c1', '在书房');
+    expect(r1.outcome, AdvanceOutcome.activated);
+    expect(getCard(db, 'c1')!.ask, '具体在书房哪个抽屉或盒子里？');
+
+    final r2 = await chatWithCard(deps(db: db, llm: llm), 'c1', '书桌左侧抽屉');
+    expect(r2.outcome, AdvanceOutcome.activated);
+    expect(getCard(db, 'c1')!.ask, isNull);
+    expect(getCard(db, 'c1')!.pathNames, '书房/书桌/左侧抽屉');
+
+    final msgs = listCardMessages(db, 'c1');
+    expect(msgs.length, 5);
+    expect(msgs.map((m) => m.role).toList(), <CardMessageRole>[
+      CardMessageRole.assistant,
+      CardMessageRole.user,
+      CardMessageRole.assistant,
+      CardMessageRole.user,
+      CardMessageRole.assistant,
+    ]);
+    expect(msgs.last.content, '好的，已更新到书房书桌左侧抽屉。');
+    expect(msgs.last.summary, contains('位置 → 书房/书桌/左侧抽屉'));
   });
 
   test('重新整理成功后清掉待整理标志', () async {

@@ -151,13 +151,17 @@ class _MemoryStreamScreenState extends ConsumerState<MemoryStreamScreen>
 
   void _toast(String message) => showFindrToast(context, message);
 
-  Future<void> _openCard(String id) async {
+  Future<void> _openCard(String id, {int initialTab = 0}) async {
     // 只是打开看一眼就返回，不该重跑检索（更不该再发一次模型请求）。
     // 详情页在用户真的改了东西时才置 true。
     final changed = ValueNotifier<bool>(false);
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => CardDetailScreen(cardId: id, changed: changed),
+        builder: (_) => CardDetailScreen(
+          cardId: id,
+          changed: changed,
+          initialTab: initialTab,
+        ),
       ),
     );
     final didChange = changed.value;
@@ -543,6 +547,9 @@ class _MemoryStreamScreenState extends ConsumerState<MemoryStreamScreen>
                 onTap: managing
                     ? () => _toggle(card.id)
                     : () => unawaited(_openCard(card.id)),
+                onTapAsk: managing
+                    ? () => _toggle(card.id)
+                    : () => unawaited(_openCard(card.id, initialTab: 1)),
                 onLongPress: managing
                     ? () => _toggle(card.id)
                     : () => unawaited(_cardActions(card)),

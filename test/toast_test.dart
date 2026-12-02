@@ -64,4 +64,20 @@ void main() {
     await tester.pump();
     expect(find.text('保存失败'), findsNothing);
   });
+
+  testWidgets('浮层文字带 Material 祖先，不会退回到黄色双下划线默认样式', (tester) async {
+    await tester.pumpWidget(_app());
+    await tester.tap(find.text('成功'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    final textFinder = find.text('已保存');
+    expect(
+      find.ancestor(of: textFinder, matching: find.byType(Material)),
+      findsWidgets,
+    );
+    final element = tester.element(textFinder);
+    final style = DefaultTextStyle.of(element).style;
+    expect(style.decoration, isNot(TextDecoration.underline));
+  });
 }

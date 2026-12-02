@@ -22,9 +22,13 @@ void _applyUnderstanding(
   AdvanceDeps deps,
   String cardId,
   UnderstandingParsed result,
-  DateTime now,
-) {
+  DateTime now, {
+  bool recordAsk = true,
+}) {
   applyParseResult(deps.db, cardId, result.fields, now, idGen: deps.idGenerator);
+  if (recordAsk) {
+    ensureAskMessage(deps.db, cardId, result.fields.ask, now, idGen: deps.idGenerator);
+  }
   if (result.usedImages) setVisionAnalyzed(deps.db, cardId, true, now);
 }
 
@@ -46,11 +50,68 @@ AdvanceResult _toAdvanceResult(
         outcome: AdvanceOutcome.retry,
         error: error,
       );
-    case UnderstandingParsed():
+    case UnderstandingParsed(:final usage):
       _applyUnderstanding(deps, cardId, result, now);
-      return AdvanceResult(card: getCard(deps.db, cardId)!, outcome: AdvanceOutcome.activated);
+      return AdvanceResult(
+        card: getCard(deps.db, cardId)!,
+        outcome: AdvanceOutcome.activated,
+        usage: usage,
+      );
   }
 }
+
+/// 比较卡片更新前后的关键字段变化，生成展示在对话气泡里的简短变更摘要。
+String? summarizeCardChanges(
+  MemoryCard before,
+  MemoryCard after, {
+  List<Category> categories = const <Category>[],
+}) {
+  final parts = <String>[];
+  String? categoryNameOf(String? id) {
+    if (id == null) return null;
+    for (final c in categories) {
+      if (c.id == id) return c.name;
+    }
+    return null;
+  }
+
+  if (before.pathNames != after.pathNames) {
+    if (after.pathNames != null && after.pathNames!.isNotEmpty) {
+      parts.add('位置 → ${after.pathNames}');
+    } else {
+      parts.add('位置已清除');
+    }
+  }
+  if ((before.entity ?? '') != (after.entity ?? '') &&
+      (after.entity ?? '').isNotEmpty) {
+    parts.add('名称 → ${after.entity}');
+  }
+  if (before.categoryId != after.categoryId) {
+    final name = categoryNameOf(after.categoryId);
+    parts.add(name != null ? '分类 → $name' : '分类已清除');
+  }
+  if ((before.desc ?? '') != (after.desc ?? '') && (after.desc ?? '').isNotEmpty) {
+    parts.add('描述');
+  }
+  final beforeTags = (before.tags ?? const <String>[]).join(',');
+  final afterTags = (after.tags ?? const <String>[]).join(',');
+  if (beforeTags != afterTags) {
+    parts.add('标签');
+  }
+  final beforeSteps = (before.steps ?? const <StepItem>[]).map((s) => s.text).join('\n');
+  final afterSteps = (after.steps ?? const <StepItem>[]).map((s) => s.text).join('\n');
+  if (beforeSteps != afterSteps) {
+    parts.add('步骤');
+  }
+  if (parts.isEmpty) return null;
+  return '已更新：${parts.join(' · ')}';
+}
+
+const String _cardChatExtraSystem = r'''补充对话模式：用户在原始录入之后通过多轮对话补充或修正了信息，也可能在卡片信息页手动改过字段。
+1. 请结合「原始记录」「当前卡片已整理字段」与「补充对话与修改记录」，输出更新后的完整 JSON 对象。
+2. 对话中未提及要改动的既有字段（尤其是用户手动确认过的位置、分类、标签、步骤）请尽量保持原样，不要随意清空或覆盖。
+3. 若仍有关键信息缺失（例如仍未说明物品放在哪），在 "ask" 里给一句简短口语追问；信息足够时 "ask" 必须返回空字符串。
+4. 可额外输出字符串字段 "reply"：用 1~2 句自然简洁的话回应用户（确认已更新的内容，或直接提出追问）。''';
 
 /// 补文字：把 `pending_transcript` 推进到 `pending` 并立刻跑一次理解。
 /// 需求 3.2 的兜底路径 —— 没有 ASR 时用户随时可以自己补一句。
@@ -64,32 +125,126 @@ Future<AdvanceResult> submitTranscript(
   return advanceCard(deps, cardId, vision: vision);
 }
 
-/// 回答问题：答案并进原文，然后**立刻重跑一次理解**。
-///
-/// 只把答案并进原文是不够的 —— 追问几乎都是问「放在哪儿」，
-/// 而位置只从解析结果来。不重跑，用户答了「衣帽间」，位置还是空的，等于白问。
-///
-/// 代价是结构化字段会被模型重写一遍（用户手改过的位置也不例外），
-/// 这是有意的：追问还没答完的卡片，本就是「还没整理好」的卡片。
-Future<AdvanceResult> answerAsk(AdvanceDeps deps, String cardId, String answer) async {
+/// 卡片多轮补充对话：把用户消息写入 `card_messages`（不污染原始 `transcript`），
+/// 连同卡片当前字段快照与历史对话一起发给模型，更新卡片并记录助手回复与字段变更摘要。
+Future<AdvanceResult> chatWithCard(
+  AdvanceDeps deps,
+  String cardId,
+  String message,
+) async {
   final clock = deps.clock;
-  final card = getCard(deps.db, cardId);
-  if (card == null) throw StateError('卡片不存在: $cardId');
-  final text = answer.trim();
+  final beforeCard = getCard(deps.db, cardId);
+  if (beforeCard == null) throw StateError('卡片不存在: $cardId');
+  final text = message.trim();
   if (text.isEmpty) {
-    return AdvanceResult(card: card, outcome: AdvanceOutcome.skippedNotPending);
+    return AdvanceResult(card: beforeCard, outcome: AdvanceOutcome.skippedNotPending);
   }
-  final base = card.transcript?.trim() ?? '';
-  // setTranscript 顺手清掉 ask（追问只问一次）
-  setTranscript(deps.db, cardId, base.isEmpty ? text : '$base\n$text', clock());
+
+  final nowStart = clock();
+  // 若卡片来自旧版本或历史未写入，先把待答追问补进对话时间线
+  ensureAskMessage(deps.db, cardId, beforeCard.ask, nowStart, idGen: deps.idGenerator);
+  appendCardMessage(
+    deps.db,
+    cardId: cardId,
+    role: CardMessageRole.user,
+    content: text,
+    now: clock(),
+    idGen: deps.idGenerator,
+  );
+  // 用户已作答：先清掉旧追问，即便本次网络失败也不重复挂着旧提示
+  if (beforeCard.ask != null) {
+    updateCardFields(deps.db, cardId, const CardPatch(ask: null), clock());
+  }
+
+  final currentCard = getCard(deps.db, cardId)!;
+  final history = listCardMessages(deps.db, cardId);
+  final categories = listCategories(deps.db);
+  String? categoryName;
+  if (currentCard.categoryId != null) {
+    for (final c in categories) {
+      if (c.id == currentCard.categoryId) {
+        categoryName = c.name;
+        break;
+      }
+    }
+  }
+
+  final userPrompt = buildCardChatUser(
+    currentCard,
+    history,
+    categoryName: categoryName,
+  );
+  final knownQuery = <String>[
+    if (currentCard.transcript != null && currentCard.transcript!.isNotEmpty)
+      currentCard.transcript!,
+    for (final m in history)
+      if (m.role == CardMessageRole.user) m.content,
+  ].join('\n');
+
+  // 已有描述时走轻量纯文本对话，避免每轮重复传图；尚未成功生成描述时按卡片设置决定是否带图
+  final needImages =
+      (currentCard.desc == null || currentCard.desc!.trim().isEmpty) &&
+      (currentCard.visionRequested ?? true);
 
   final result = await runUnderstanding(
     deps,
-    getCard(deps.db, cardId)!,
-    vision: card.visionRequested ?? true,
+    currentCard,
+    vision: needImages,
+    userPromptOverride: userPrompt,
+    knownQueryOverride: knownQuery,
+    extraSystem: _cardChatExtraSystem,
   );
-  return _toAdvanceResult(deps, cardId, result, clock());
+
+  final nowDone = clock();
+  switch (result) {
+    case UnderstandingPlain():
+      return AdvanceResult(card: getCard(deps.db, cardId)!, outcome: AdvanceOutcome.plainCard);
+    case UnderstandingParseFailed():
+      return AdvanceResult(card: getCard(deps.db, cardId)!, outcome: AdvanceOutcome.needsOrganize);
+    case UnderstandingError(:final error):
+      return AdvanceResult(
+        card: getCard(deps.db, cardId)!,
+        outcome: AdvanceOutcome.retry,
+        error: error,
+      );
+    case UnderstandingParsed(:final fields, :final reply, :final usage):
+      _applyUnderstanding(deps, cardId, result, nowDone, recordAsk: false);
+      final afterCard = getCard(deps.db, cardId)!;
+      final summary = summarizeCardChanges(beforeCard, afterCard, categories: categories);
+      final askText = fields.ask?.trim() ?? '';
+      final replyText = reply.trim();
+      final String assistantContent;
+      if (replyText.isNotEmpty) {
+        assistantContent = (askText.isNotEmpty && !replyText.contains(askText))
+            ? '$replyText\n$askText'
+            : replyText;
+      } else if (askText.isNotEmpty) {
+        assistantContent = askText;
+      } else if (summary != null) {
+        assistantContent = '已根据补充内容更新卡片信息。';
+      } else {
+        assistantContent = '已收到你的补充，当前卡片信息无需改动。';
+      }
+      appendCardMessage(
+        deps.db,
+        cardId: cardId,
+        role: CardMessageRole.assistant,
+        content: assistantContent,
+        summary: summary,
+        now: nowDone,
+        idGen: deps.idGenerator,
+      );
+      return AdvanceResult(
+        card: afterCard,
+        outcome: AdvanceOutcome.activated,
+        usage: usage,
+      );
+  }
 }
+
+/// 回答追问的便捷入口，委托给多轮补充对话 [chatWithCard]。
+Future<AdvanceResult> answerAsk(AdvanceDeps deps, String cardId, String answer) =>
+    chatWithCard(deps, cardId, answer);
 
 /// 重新整理：针对解析失败（「待整理」）的卡片重跑一次理解。
 ///
@@ -161,7 +316,9 @@ Future<RegenerateDescResult> regenerateDesc(AdvanceDeps deps, String cardId) asy
     final res = await deps.llm.chat(
       ChatRequest(
         system: system,
-        parts: [TextPart(buildRegenerateDescUser(card))],
+        parts: [
+          TextPart(buildRegenerateDescUser(card, messages: listCardMessages(deps.db, cardId))),
+        ],
         temperature: 0.1,
       ),
       deps.cfg,

@@ -106,6 +106,7 @@ abstract final class P1OutputSchema {
         confidence: _caught(() => _nullishNumber01(m['confidence'], 'confidence'), null),
         missing: _caught(() => _stringList(m['missing'], 'missing'), const <String>[]),
         ask: _caught(() => _string(m['ask'], 'ask'), ''),
+        reply: _caught(() => _string(m['reply'], 'reply'), ''),
       );
     } catch (_) {
       return null;

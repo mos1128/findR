@@ -1,11 +1,10 @@
 /// 卡片详情。
 ///
-/// **首屏 = 用户自己录进来的原始素材：原文 → 录音 → 照片。**
-/// **顺序是硬约束**：先素材，后编辑 —— 反过来的话，用户点进来第一眼看不到
-/// 「我记了什么」，只看到一堆分类/状态选择器（真机反馈）。
-/// 归档与删除**不在这一页**：它们从首页的长按 / 多选进，这一页只管信息本身。
-///
-/// 录音在这里**能听**（不是只显示一个文件路径）—— 见 `ui/audio_player.dart`。
+/// 顶部两栏 Tab：
+/// - `卡片信息`：直接进入分类、位置、详细记录（含语音/照片/附件）与步骤清单；
+///   所有修改自动防抖落库，并把本次编辑会话的字段变更合并记为对话流里的一条系统提示（不主动调模型）。
+/// - `补充对话`：多轮 Agent 追问与补充入口，保留完整问答历史与每轮字段更新摘要，
+///   发送后就地展示思考气泡，不牵连其他按钮转圈。
 library;
 
 import 'dart:async';
@@ -25,8 +24,15 @@ import '../ui/kit.dart';
 import '../ui/media_view.dart';
 import 'settings/categories_screen.dart';
 
+enum _BusyTask { reorganize, reanalyze, regenerateDesc, retry, chat }
+
 class CardDetailScreen extends ConsumerStatefulWidget {
-  const CardDetailScreen({super.key, required this.cardId, this.changed});
+  const CardDetailScreen({
+    super.key,
+    required this.cardId,
+    this.changed,
+    this.initialTab = 0,
+  });
 
   final String cardId;
 
@@ -34,11 +40,15 @@ class CardDetailScreen extends ConsumerStatefulWidget {
   /// 调用方据此决定要不要重跑检索；只是打开看一眼不算改。
   final ValueNotifier<bool>? changed;
 
+  /// 默认落点：0 = 卡片信息，1 = 补充对话。
+  final int initialTab;
+
   @override
   ConsumerState<CardDetailScreen> createState() => _CardDetailScreenState();
 }
 
-class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
+class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
+    with SingleTickerProviderStateMixin {
   /// 写库之后 `++` 一下强制重读。
   int _tick = 0;
 
@@ -46,11 +56,17 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
   bool _stepsOpen = false;
   bool _categoriesExpanded = false;
 
-  bool _busy = false;
+  _BusyTask? _busyTask;
+  bool get _busy => _busyTask != null;
+
   bool _editorsReady = false;
   bool _dirtyText = false;
   bool _staleCleanupScheduled = false;
   _ActionResult? _actionResult;
+
+  /// 本次编辑会话合并后的系统提示行 id（发一次对话或 AI 操作后重置，避免连续改字段刷屏）。
+  String? _sessionSystemMsgId;
+  final Map<String, String> _sessionEdits = <String, String>{};
 
   void _markChanged() => widget.changed?.value = true;
 
@@ -58,23 +74,78 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
   /// 逐键写库会把「敲 100 个字」变成「100 次 UPDATE + 100 次整屏重建」。
   Timer? _saveTimer;
 
+  late final TabController _tabs;
+  final ScrollController _chatScroll = ScrollController();
+
   final _transcript = TextEditingController();
   final _desc = TextEditingController();
   final _entity = TextEditingController();
   final _tags = TextEditingController();
 
-  /// 回答模型追问用。它不属于任何字段，答完就清空。
-  final _askAnswer = TextEditingController();
+  /// 补充对话输入框。
+  final _chatInput = TextEditingController();
+  final _chatFocus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    final start = widget.initialTab.clamp(0, 1);
+    _tabs = TabController(length: 2, vsync: this, initialIndex: start)
+      ..addListener(_onTabChanged);
+    if (start == 1) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollChatToBottom(animate: false));
+    }
+  }
+
+  void _onTabChanged() {
+    if (_tabs.indexIsChanging) return;
+    // 切到「补充对话」前立刻把防抖中的文本框落库，确保对话页立即看到最新变更记录
+    if (_tabs.index == 1) {
+      _flushEditors();
+      _scrollChatToBottom(animate: false);
+    }
+  }
 
   @override
   void dispose() {
     _saveTimer?.cancel();
+    _tabs.removeListener(_onTabChanged);
+    _tabs.dispose();
+    _chatScroll.dispose();
     _transcript.dispose();
     _desc.dispose();
     _entity.dispose();
     _tags.dispose();
-    _askAnswer.dispose();
+    _chatInput.dispose();
+    _chatFocus.dispose();
     super.dispose();
+  }
+
+  void _scrollChatToBottom({bool animate = true}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_chatScroll.hasClients) return;
+      final target = _chatScroll.position.maxScrollExtent;
+      if (animate) {
+        _chatScroll.animateTo(
+          target,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        );
+      } else {
+        _chatScroll.jumpTo(target);
+      }
+    });
+  }
+
+  void _openChatTab({bool focusInput = true}) {
+    _flushEditors();
+    _tabs.animateTo(1);
+    if (focusInput) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _chatFocus.requestFocus();
+      });
+    }
+    _scrollChatToBottom();
   }
 
   /// 把库里当前的值填进输入框。**只在第一次填** ——
@@ -108,10 +179,48 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
     }
   }
 
-  void _patch(CardPatch patch) {
+  /// 把手动修改记入对话流系统提示（同一次编辑会话内合并更新，不主动调 AI）。
+  void _recordManualEdits(SqliteDriver db, Map<String, String> delta, DateTime now) {
+    if (delta.isEmpty) return;
+    _sessionEdits.addAll(delta);
+    final entries = _sessionEdits.entries.toList();
+    final String message;
+    if (entries.length == 1) {
+      final e = entries.single;
+      message = e.value.isEmpty ? '手动修改了${e.key}' : '手动修改了${e.key}：${e.value}';
+    } else {
+      final joined = entries
+          .map((e) => e.value.isEmpty ? e.key : '${e.key}（${e.value}）')
+          .join('、');
+      message = '手动修改了：$joined';
+    }
+    if (_sessionSystemMsgId == null) {
+      final created = appendCardMessage(
+        db,
+        cardId: widget.cardId,
+        role: CardMessageRole.system,
+        content: message,
+        now: now,
+      );
+      _sessionSystemMsgId = created.id;
+    } else {
+      updateCardMessageContent(db, _sessionSystemMsgId!, message, now);
+    }
+  }
+
+  void _resetEditSession() {
+    _sessionSystemMsgId = null;
+    _sessionEdits.clear();
+  }
+
+  void _patch(CardPatch patch, {Map<String, String>? manualLog}) {
     final rt = ref.read(runtimeProvider).value;
     if (rt == null) return;
-    updateCardFields(rt.driver, widget.cardId, patch, DateTime.now());
+    final now = DateTime.now();
+    updateCardFields(rt.driver, widget.cardId, patch, now);
+    if (manualLog != null && manualLog.isNotEmpty) {
+      _recordManualEdits(rt.driver, manualLog, now);
+    }
     _markChanged();
     setState(() => _tick++);
   }
@@ -125,7 +234,7 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
     _saveTimer = Timer(const Duration(milliseconds: 400), _flushEditors);
   }
 
-  /// 立即把四个文本框写回库。离开页面、跑 AI 动作前都会调它。
+  /// 立即把四个文本框写回库。离开页面、切到对话 Tab、跑 AI 动作前都会调它。
   ///
   /// **只有真的改过文本才写**：打开卡片看一眼再返回，不应该触发一次 UPDATE。
   void _flushEditors() {
@@ -135,22 +244,48 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
     final rt = ref.read(runtimeProvider).value;
     if (rt == null) return;
     try {
+      final before = getCard(rt.driver, widget.cardId);
+      final nextEntity = _entity.text;
+      final nextDesc = _desc.text;
+      final nextTranscript = _transcript.text;
+      final nextTags = _tags.text
+          .split(RegExp(r'[、,，\s]+'))
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList();
+      final now = DateTime.now();
       updateCardFields(
         rt.driver,
         widget.cardId,
         CardPatch(
-          entity: _entity.text,
-          desc: _desc.text,
-          transcript: _transcript.text,
-          tags: _tags.text
-              .split(RegExp(r'[、,，\s]+'))
-              .map((s) => s.trim())
-              .where((s) => s.isNotEmpty)
-              .toList(),
+          entity: nextEntity,
+          desc: nextDesc,
+          transcript: nextTranscript,
+          tags: nextTags,
         ),
-        DateTime.now(),
+        now,
       );
       _dirtyText = false;
+
+      if (before != null) {
+        final delta = <String, String>{};
+        if ((before.entity ?? '') != nextEntity) {
+          delta['实体名称'] = nextEntity.trim().isEmpty ? '已清空' : nextEntity.trim();
+        }
+        if ((before.desc ?? '') != nextDesc) {
+          delta['内容描述'] = '';
+        }
+        if ((before.transcript ?? '') != nextTranscript) {
+          delta['原始记录'] = '';
+        }
+        if ((before.tags ?? const <String>[]).join(',') != nextTags.join(',')) {
+          delta['分类标签'] = nextTags.isEmpty ? '已清空' : nextTags.join('、');
+        }
+        if (delta.isNotEmpty) {
+          _recordManualEdits(rt.driver, delta, now);
+          if (mounted) setState(() => _tick++);
+        }
+      }
     } catch (_) {
       // 写失败不打扰用户；下一次编辑或离开时会再写一遍
     }
@@ -161,11 +296,24 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
   void _toast(String message, {bool isError = false}) =>
       showFindrToast(context, message, error: isError);
 
-  Future<void> _run(Future<Object?> Function(AdvanceDeps deps) body, String label) async {
-    if (!mounted) return;
+  void _syncEditorsFromCard(MemoryCard card) {
+    if (card.desc != null) _desc.text = card.desc!;
+    if (card.entity != null) _entity.text = card.entity!;
+    if (card.transcript != null) _transcript.text = card.transcript!;
+    if (card.tags != null) _tags.text = card.tags!.join('、');
+    _dirtyText = false;
+  }
+
+  Future<void> _run(
+    _BusyTask task,
+    Future<Object?> Function(AdvanceDeps deps) body,
+    String label,
+  ) async {
+    if (!mounted || _busy) return;
     // 先把用户刚改的文本落库：下面的 core 调用读的是库里的那份
     _flushEditors();
-    setState(() => _busy = true);
+    _resetEditSession();
+    setState(() => _busyTask = task);
     try {
       final rt = ref.read(runtimeProvider).value;
       if (rt == null) return;
@@ -175,13 +323,8 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
       _markChanged();
       _reload();
       final outcome = res is AdvanceResult ? res.outcome : null;
-      // 无论成败都按库里的结果回填：失败的那条路径也可能已经改了原文
-      // （回答追问失败时，答案已经并进原文了 —— 文本框若不跟着走，下次保存会把答案覆盖掉）。
       if (res is AdvanceResult) {
-        if (res.card.desc != null) _desc.text = res.card.desc!;
-        if (res.card.entity != null) _entity.text = res.card.entity!;
-        if (res.card.transcript != null) _transcript.text = res.card.transcript!;
-        if (res.card.tags != null) _tags.text = res.card.tags!.join('、');
+        _syncEditorsFromCard(res.card);
       }
       if (outcome == AdvanceOutcome.retry) {
         final msg = '$label 失败，稍后可以再试一次。';
@@ -199,12 +342,15 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
           final msg = '$label 完成$usageStr';
           if (res.card?.desc != null) {
             _desc.text = res.card!.desc!;
+            _dirtyText = false;
           }
-          setState(() => _actionResult = _ActionResult(
-            message: msg,
-            isError: false,
-            tokens: res.usage?.total,
-          ));
+          setState(
+            () => _actionResult = _ActionResult(
+              message: msg,
+              isError: false,
+              tokens: res.usage?.total,
+            ),
+          );
           _toast(msg, isError: false);
         }
       } else if (res is AdvanceResult) {
@@ -228,19 +374,43 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
       setState(() => _actionResult = _ActionResult(message: msg, isError: true));
       _toast(msg, isError: true);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _busyTask = null);
     }
   }
 
-  /// 回答模型的追问：答案**并进原文**，然后立刻重跑一次理解（位置才会跟着更新）。
-  ///
-  /// 不单独存字段是有意的 —— 追问本来就是「这段原文缺一句话」，
-  /// 存成两个字段之后检索、复制、导出都要各处理一遍，而用户想读的永远是一段完整的话。
-  Future<void> _answerAsk() async {
-    final answer = _askAnswer.text.trim();
-    if (answer.isEmpty) return;
-    _askAnswer.clear();
-    await _run((d) => answerAsk(d, widget.cardId, answer), '补充');
+  /// 在「补充对话」Tab 发送一条消息，让 AI 结合历史与当前卡片字段更新卡片。
+  Future<void> _sendChat() async {
+    if (!mounted || _busy) return;
+    final text = _chatInput.text.trim();
+    if (text.isEmpty) return;
+    _flushEditors();
+    _resetEditSession();
+    _chatInput.clear();
+    setState(() => _busyTask = _BusyTask.chat);
+    _scrollChatToBottom();
+    try {
+      final rt = ref.read(runtimeProvider).value;
+      if (rt == null) return;
+      final res = await chatWithCard(requireDeps(rt), widget.cardId, text);
+      if (!mounted) return;
+      _markChanged();
+      _syncEditorsFromCard(res.card);
+      _reload();
+      _scrollChatToBottom();
+      if (res.outcome == AdvanceOutcome.retry) {
+        _toast('补充失败：${res.error ?? "模型调用异常"}', isError: true);
+      } else if (res.outcome == AdvanceOutcome.needsOrganize) {
+        _toast('模型返回格式异常，补充内容已保留在对话记录中。', isError: true);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _toast('补充失败：${plainError(e)}', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _busyTask = null);
+        _scrollChatToBottom();
+      }
+    }
   }
 
   Future<void> _pickLocation(List<LocationNode> all) async {
@@ -293,8 +463,10 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
     );
     if (chosen == null) return;
     final chain = _chainOf(byId, byId[chosen]!);
+    final pathStr = chain.names.join('/');
     _patch(
-      CardPatch(pathIds: chain.ids, pathNames: chain.names.join('/'), pathSuggestion: null),
+      CardPatch(pathIds: chain.ids, pathNames: pathStr, pathSuggestion: null),
+      manualLog: <String, String>{'位置': pathStr},
     );
   }
 
@@ -342,15 +514,17 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
     }
     final card = getCard(rt.driver, widget.cardId);
     if (card == null) {
-      return Scaffold(
+      return const Scaffold(
         appBar: FindrTopBar(title: '卡片'),
-        body: const Center(child: Text('卡片不存在，可能已被删除。')),
+        body: Center(child: Text('卡片不存在，可能已被删除。')),
       );
     }
     _fillEditors(card);
 
     final categories = listCategories(rt.driver);
     final locations = listLocations(rt.driver);
+    final messages = listCardMessages(rt.driver, widget.cardId);
+    final hasAsk = card.ask != null && card.ask!.trim().isNotEmpty;
     final ctx = BadgeContext(
       visionSupported: visionSupported(rt.llm),
       asrConfigured: asrReady(rt.asr),
@@ -362,7 +536,8 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
     final showSteps = _stepsOpen || steps.isNotEmpty;
     final hasStaleError = card.status == CardStatus.active && !card.needsOrganize;
     final showError = card.lastError != null && !hasStaleError;
-    final showProcessingPanel = card.status == CardStatus.pending ||
+    final showProcessingPanel =
+        card.status == CardStatus.pending ||
         card.status == CardStatus.pendingTranscript ||
         card.needsOrganize ||
         canReanalyze(card, ctx) ||
@@ -385,657 +560,941 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
     return PopScope(
       onPopInvokedWithResult: (didPop, _) => _flushEditors(),
       child: Scaffold(
-      appBar: FindrTopBar(
-        title: '卡片',
-        actions: <Widget>[
-          IconButton(
-            onPressed: () => Navigator.of(context).maybePop(),
-            icon: const Icon(Icons.check_rounded, size: 22),
-            color: c.record,
-            tooltip: '完成',
-          ),
-        ],
-      ),
-      body: ScreenBody.column(
-        padding: const EdgeInsets.fromLTRB(
-          Spacing.four,
-          Spacing.four,
-          Spacing.four,
-          Spacing.six,
+        appBar: FindrTopBar(
+          title: cardTitleOf(card),
+          actions: <Widget>[
+            IconButton(
+              onPressed: () => Navigator.of(context).maybePop(),
+              icon: const Icon(Icons.check_rounded, size: 22),
+              color: c.record,
+              tooltip: '完成',
+            ),
+          ],
         ),
-        children: <Widget>[
-          // ── 首屏：原始素材 ───────────────────────────────
-          Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Text(
-                  cardTitleOf(card),
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: c.text),
-                ),
-                if (badges.isNotEmpty || card.status == CardStatus.archived) ...<Widget>[
-                  const SizedBox(height: Spacing.three),
-                  Wrap(
-                    spacing: Spacing.two,
-                    runSpacing: Spacing.two,
-                    children: <Widget>[
-                      for (final b in badges)
-                        FindrBadge(label: badgeLabel(b, ctx), tone: BadgeTone.confirm),
-                      if (card.status == CardStatus.archived) const FindrBadge(label: '已归档'),
-                      FindrBadge(
-                        label: switch (card.source) {
-                          SourceKind.photo => '拍照',
-                          SourceKind.voice => '语音',
-                          SourceKind.text => '文字',
-                        },
+        body: Column(
+          children: <Widget>[
+            // ── 顶栏下方 Tab 切换条 ─────────────────────────────
+            Container(
+              color: c.searchSurface,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  TabBar(
+                    controller: _tabs,
+                    labelColor: c.text,
+                    unselectedLabelColor: c.textMuted,
+                    labelStyle: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    unselectedLabelStyle: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                    indicatorColor: c.record,
+                    indicatorWeight: 2.5,
+                    dividerColor: c.border,
+                    tabs: <Widget>[
+                      const Tab(height: 40, text: '卡片信息'),
+                      Tab(
+                        height: 40,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            const Text('补充对话'),
+                            if (hasAsk) ...<Widget>[
+                              const SizedBox(width: 6),
+                              Container(
+                                width: 7,
+                                height: 7,
+                                decoration: BoxDecoration(
+                                  color: c.badgeConfirm,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ] else if (messages.isNotEmpty) ...<Widget>[
+                              const SizedBox(width: 5),
+                              Text(
+                                '${messages.length}',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: c.textMuted,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
                     ],
                   ),
+                  if (_busyTask != null && _busyTask != _BusyTask.chat)
+                    SizedBox(
+                      height: 2,
+                      child: LinearProgressIndicator(
+                        color: c.record,
+                        backgroundColor: Colors.transparent,
+                      ),
+                    ),
                 ],
-                if (card.ask != null && card.ask!.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: Spacing.three),
+              ),
+            ),
+            Expanded(
+              child: TabBarView(
+                controller: _tabs,
+                children: <Widget>[
+                  _buildInfoTab(
+                    context: context,
+                    c: c,
+                    rt: rt,
+                    card: card,
+                    categories: categories,
+                    locations: locations,
+                    ctx: ctx,
+                    badges: badges,
+                    images: images,
+                    attachmentFiles: attachmentFiles,
+                    steps: steps,
+                    showSteps: showSteps,
+                    showError: showError,
+                    showProcessingPanel: showProcessingPanel,
+                    hasAsk: hasAsk,
+                  ),
+                  _buildChatTab(
+                    context: context,
+                    c: c,
+                    card: card,
+                    messages: messages,
+                    hasAsk: hasAsk,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInfoTab({
+    required BuildContext context,
+    required FindrColors c,
+    required RuntimeState rt,
+    required MemoryCard card,
+    required List<Category> categories,
+    required List<LocationNode> locations,
+    required BadgeContext ctx,
+    required List<CardBadge> badges,
+    required List<String> images,
+    required List<File> attachmentFiles,
+    required List<StepItem> steps,
+    required bool showSteps,
+    required bool showError,
+    required bool showProcessingPanel,
+    required bool hasAsk,
+  }) {
+    return ScreenBody.column(
+      padding: const EdgeInsets.fromLTRB(
+        Spacing.four,
+        Spacing.four,
+        Spacing.four,
+        Spacing.six,
+      ),
+      children: <Widget>[
+        // ── 待追问跳转提示条 ─────────────────────────────────
+        if (hasAsk)
+          Material(
+            color: c.badgeConfirmBg,
+            borderRadius: BorderRadius.circular(Radii.md),
+            child: InkWell(
+              onTap: () => _openChatTab(),
+              borderRadius: BorderRadius.circular(Radii.md),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Spacing.three,
+                  vertical: Spacing.three,
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Icon(
+                      Icons.lightbulb_outline_rounded,
+                      size: 16,
+                      color: c.badgeConfirm,
+                    ),
+                    const SizedBox(width: Spacing.two),
+                    Expanded(
+                      child: Text(
+                        '待确认：${card.ask}',
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.4,
+                          color: c.badgeConfirm,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: Spacing.two),
+                    Text(
+                      '去补充',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: c.badgeConfirm,
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 16,
+                      color: c.badgeConfirm,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+        // ── 轻量状态徽章行（仅在有状态角标或归档时展示） ──────────
+        if (badges.isNotEmpty || card.status == CardStatus.archived)
+          Wrap(
+            spacing: Spacing.two,
+            runSpacing: Spacing.two,
+            children: <Widget>[
+              for (final b in badges)
+                FindrBadge(label: badgeLabel(b, ctx), tone: BadgeTone.confirm),
+              if (card.status == CardStatus.archived) const FindrBadge(label: '已归档'),
+              FindrBadge(
+                label: switch (card.source) {
+                  SourceKind.photo => '拍照',
+                  SourceKind.voice => '语音',
+                  SourceKind.text => '文字',
+                },
+              ),
+            ],
+          ),
+
+        // ── 智能处理（有待办、或刚操作完、或可补分析、或有真实异常时展示） ──
+        if (showProcessingPanel)
+          Panel(
+            title: '状态与处理',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                if (_actionResult != null) ...<Widget>[
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: Spacing.three, vertical: Spacing.two),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Spacing.three,
+                      vertical: Spacing.two,
+                    ),
                     decoration: BoxDecoration(
-                      color: c.badgeConfirmBg,
+                      color: _actionResult!.isError
+                          ? c.danger.withValues(alpha: 0.1)
+                          : c.record.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(Radii.md),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                    child: Row(
                       children: <Widget>[
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Icon(Icons.lightbulb_outline_rounded, size: 16, color: c.badgeConfirm),
-                            const SizedBox(width: Spacing.two),
-                            Expanded(
-                              child: Text(
-                                '待确认细节：${card.ask}',
-                                style: TextStyle(fontSize: 12.5, height: 1.4, color: c.badgeConfirm),
-                              ),
-                            ),
-                          ],
+                        Icon(
+                          _actionResult!.isError
+                              ? Icons.error_outline_rounded
+                              : Icons.check_circle_outline_rounded,
+                          size: 18,
+                          color: _actionResult!.isError ? c.danger : c.record,
                         ),
-                        const SizedBox(height: Spacing.two),
-                        Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: TextField(
-                                controller: _askAnswer,
-                                style: TextStyle(fontSize: 13.5, color: c.text),
-                                textInputAction: TextInputAction.done,
-                                onSubmitted: (_) => unawaited(_answerAsk()),
-                                decoration: InputDecoration(
-                                  isDense: true,
-                                  hintText: '例如「衣帽间」',
-                                  hintStyle: TextStyle(fontSize: 12.5, color: c.textMuted),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(Radii.md),
-                                    borderSide: BorderSide(color: c.border),
-                                  ),
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: Spacing.three,
-                                    vertical: Spacing.two,
-                                  ),
-                                ),
-                              ),
+                        const SizedBox(width: Spacing.two),
+                        Expanded(
+                          child: Text(
+                            _actionResult!.message,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: _actionResult!.isError ? c.danger : c.record,
                             ),
-                            const SizedBox(width: Spacing.two),
-                            FindrButton(
-                              title: '答',
-                              compact: true,
-                              expand: false,
-                              onPressed: _busy ? null : () => unawaited(_answerAsk()),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: Spacing.two),
+                ],
+                if (card.needsOrganize)
+                  FindrButton(
+                    title: '重新整理卡片',
+                    loading: _busyTask == _BusyTask.reorganize,
+                    onPressed: _busy
+                        ? null
+                        : () => _run(
+                              _BusyTask.reorganize,
+                              (d) => reorganizeCard(d, card.id),
+                              '重新整理',
                             ),
-                          ],
+                  ),
+                if (canReanalyze(card, ctx)) ...<Widget>[
+                  if (card.needsOrganize) const SizedBox(height: Spacing.two),
+                  FindrButton(
+                    title: '分析图片内容',
+                    variant: FindrButtonVariant.secondary,
+                    loading: _busyTask == _BusyTask.reanalyze,
+                    onPressed: _busy ? null : () => _confirmReanalyze(card),
+                  ),
+                ],
+                if (!card.needsOrganize && card.status == CardStatus.active) ...<Widget>[
+                  if (card.needsOrganize || canReanalyze(card, ctx))
+                    const SizedBox(height: Spacing.two),
+                  FindrButton(
+                    title: '重新生成卡片描述',
+                    variant: FindrButtonVariant.secondary,
+                    loading: _busyTask == _BusyTask.regenerateDesc,
+                    onPressed: _busy
+                        ? null
+                        : () => _run(
+                              _BusyTask.regenerateDesc,
+                              (d) => regenerateDesc(d, card.id),
+                              '重新生成描述',
+                            ),
+                  ),
+                ],
+                if (card.status == CardStatus.pending ||
+                    card.status == CardStatus.pendingTranscript) ...<Widget>[
+                  const SizedBox(height: Spacing.two),
+                  FindrButton(
+                    title: '重试当前解析任务',
+                    variant: FindrButtonVariant.secondary,
+                    loading: _busyTask == _BusyTask.retry,
+                    onPressed: _busy
+                        ? null
+                        : () => _run(
+                              _BusyTask.retry,
+                              (d) => advanceCard(d, card.id, vision: currentVision(rt)),
+                              '重试',
+                            ),
+                  ),
+                ],
+                if (showError) ...<Widget>[
+                  const SizedBox(height: Spacing.two),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Spacing.three,
+                      vertical: Spacing.two,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.danger.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(Radii.md),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Icon(Icons.error_outline_rounded, size: 16, color: c.danger),
+                        const SizedBox(width: Spacing.two),
+                        Expanded(
+                          child: Text(
+                            '处理异常：${card.lastError}',
+                            style: TextStyle(fontSize: 12, height: 1.4, color: c.danger),
+                          ),
                         ),
                       ],
                     ),
                   ),
                 ],
-                if (card.pathSuggestion != null && card.pathNames == null) ...<Widget>[
+              ],
+            ),
+          ),
+
+        // ── 分类与位置 ───────────────────────────────────
+        Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const SectionTitle('分类'),
+              const SizedBox(height: Spacing.two),
+              if (categories.isEmpty)
+                Text(
+                  '暂无分类。请到「设置 → 分类标签」中添加。',
+                  style: TextStyle(fontSize: 12, color: c.textMuted),
+                )
+              else
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeInOutCubic,
+                  alignment: Alignment.topCenter,
+                  child: !_categoriesExpanded
+                      ? Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: SizedBox(
+                                height: 32,
+                                child: ShaderMask(
+                                  shaderCallback: (Rect bounds) {
+                                    return const LinearGradient(
+                                      begin: Alignment.centerLeft,
+                                      end: Alignment.centerRight,
+                                      colors: <Color>[
+                                        Colors.white,
+                                        Colors.white,
+                                        Colors.transparent,
+                                      ],
+                                      stops: <double>[0.0, 0.88, 1.0],
+                                    ).createShader(bounds);
+                                  },
+                                  blendMode: BlendMode.dstIn,
+                                  child: ListView.separated(
+                                    scrollDirection: Axis.horizontal,
+                                    padding: const EdgeInsets.only(right: Spacing.two),
+                                    itemCount: categories.length + 1,
+                                    separatorBuilder: (_, _) =>
+                                        const SizedBox(width: Spacing.two),
+                                    itemBuilder: (_, i) {
+                                      if (i == categories.length) {
+                                        return FindrChip(
+                                          label: '＋ 新建分类',
+                                          dense: true,
+                                          onPressed: () => Navigator.of(context).push(
+                                            MaterialPageRoute<void>(
+                                              builder: (_) => const CategoriesScreen(),
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                      final cat = categories[i];
+                                      final togglingOff = card.categoryId == cat.id;
+                                      return FindrChip(
+                                        label: cat.name,
+                                        dense: true,
+                                        active: togglingOff,
+                                        onPressed: () => _patch(
+                                          CardPatch(categoryId: togglingOff ? null : cat.id),
+                                          manualLog: <String, String>{
+                                            '分类': togglingOff ? '已清除' : cat.name,
+                                          },
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: Spacing.two),
+                            Material(
+                              color: c.surfaceAlt,
+                              borderRadius: BorderRadius.circular(Radii.pill),
+                              child: InkWell(
+                                onTap: () => setState(() => _categoriesExpanded = true),
+                                borderRadius: BorderRadius.circular(Radii.pill),
+                                child: Container(
+                                  width: 32,
+                                  height: 32,
+                                  alignment: Alignment.center,
+                                  child: Icon(
+                                    Icons.keyboard_arrow_down_rounded,
+                                    size: 20,
+                                    color: c.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        )
+                      : Container(
+                          decoration: BoxDecoration(
+                            color: c.surfaceAlt,
+                            borderRadius: BorderRadius.circular(Radii.md),
+                          ),
+                          padding: const EdgeInsets.all(Spacing.three),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: <Widget>[
+                                  Text(
+                                    '全部分类（${categories.length}）',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: c.textSecondary,
+                                    ),
+                                  ),
+                                  GestureDetector(
+                                    onTap: () => setState(() => _categoriesExpanded = false),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        Text(
+                                          '收起',
+                                          style: TextStyle(fontSize: 12, color: c.textMuted),
+                                        ),
+                                        const SizedBox(width: 2),
+                                        Icon(
+                                          Icons.keyboard_arrow_up_rounded,
+                                          size: 18,
+                                          color: c.textMuted,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: Spacing.two),
+                              Wrap(
+                                spacing: Spacing.two,
+                                runSpacing: Spacing.two,
+                                children: <Widget>[
+                                  for (final cat in categories)
+                                    FindrChip(
+                                      dense: true,
+                                      label: cat.name,
+                                      active: card.categoryId == cat.id,
+                                      onPressed: () {
+                                        final togglingOff = card.categoryId == cat.id;
+                                        _patch(
+                                          CardPatch(categoryId: togglingOff ? null : cat.id),
+                                          manualLog: <String, String>{
+                                            '分类': togglingOff ? '已清除' : cat.name,
+                                          },
+                                        );
+                                      },
+                                    ),
+                                  FindrChip(
+                                    label: '＋ 新建分类',
+                                    dense: true,
+                                    onPressed: () => Navigator.of(context).push(
+                                      MaterialPageRoute<void>(
+                                        builder: (_) => const CategoriesScreen(),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                ),
+              const SizedBox(height: Spacing.four),
+              SectionTitle(
+                '位置',
+                trailing: card.pathNames != null
+                    ? GestureDetector(
+                        onTap: () => _patch(
+                          const CardPatch(pathIds: null, pathNames: null),
+                          manualLog: const <String, String>{'位置': '已清除'},
+                        ),
+                        behavior: HitTestBehavior.opaque,
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: Spacing.two),
+                          child: Text(
+                            '清除位置',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: c.textMuted,
+                            ),
+                          ),
+                        ),
+                      )
+                    : null,
+              ),
+              const SizedBox(height: Spacing.two),
+              if (card.pathNames != null)
+                Container(
+                  padding: const EdgeInsets.all(Spacing.three),
+                  decoration: BoxDecoration(
+                    color: c.record.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(Radii.md),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: <Widget>[
+                      Icon(Icons.place_outlined, size: 18, color: c.record),
+                      const SizedBox(width: Spacing.two),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              card.pathNames!,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: c.record,
+                              ),
+                            ),
+                            if (card.pathMatched == false) ...<Widget>[
+                              const SizedBox(height: 2),
+                              Text(
+                                '解析时自动识别的新位置',
+                                style: TextStyle(fontSize: 11.5, color: c.textMuted),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      FindrButton(
+                        title: '修改',
+                        variant: FindrButtonVariant.ghost,
+                        compact: true,
+                        expand: false,
+                        onPressed: () => _pickLocation(locations),
+                      ),
+                    ],
+                  ),
+                )
+              else ...<Widget>[
+                ListRow(
+                  title: '暂未指定位置',
+                  onTap: () => _pickLocation(locations),
+                  right: Text(
+                    '选择',
+                    style: TextStyle(fontSize: 13, color: c.record),
+                  ),
+                ),
+                if (card.pathSuggestion != null && card.pathSuggestion!.isNotEmpty) ...<Widget>[
                   const SizedBox(height: Spacing.two),
                   Text(
                     '推测位置：${card.pathSuggestion}',
                     style: TextStyle(fontSize: 12, color: c.textSecondary),
                   ),
                 ],
+              ],
+            ],
+          ),
+        ),
+
+        // ── 详细记录（含原始口述、语音、照片、附件） ───────────────
+        Panel(
+          title: '详细记录',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              FindrField(
+                label: '实体名称',
+                controller: _entity,
+                placeholder: '名称，如「备用钥匙」',
+                onChanged: (_) => _scheduleSave(),
+              ),
+              const SizedBox(height: Spacing.four),
+              FindrField(
+                label: '内容描述',
+                controller: _desc,
+                multiline: true,
+                placeholder: '物品的外观特征、存放细节或备忘内容',
+                onChanged: (_) => _scheduleSave(),
+              ),
+              const SizedBox(height: Spacing.four),
+              FindrField(
+                label: '分类标签',
+                controller: _tags,
+                placeholder: '多个标签用逗号或顿号隔开',
+                onChanged: (_) => _scheduleSave(),
+              ),
+              const SizedBox(height: Spacing.four),
+              FindrField(
+                label: '原始口述 / 转写记录',
+                controller: _transcript,
+                multiline: true,
+                placeholder: '录音识别的原始文本或手录原句',
+                onChanged: (_) => _scheduleSave(),
+              ),
+              if (card.audioPath != null) ...<Widget>[
                 const SizedBox(height: Spacing.four),
-                const SectionTitle('原文'),
+                AudioPlayBar(relPath: card.audioPath!, label: '语音记录'),
+              ],
+              if (images.isNotEmpty) ...<Widget>[
+                const SizedBox(height: Spacing.four),
+                SectionTitle('照片', hint: '${images.length} 张'),
                 const SizedBox(height: Spacing.two),
-                if (card.transcript != null && card.transcript!.isNotEmpty)
-                  Text(
-                    card.transcript!,
-                    style: TextStyle(fontSize: 15, height: 1.55, color: c.text),
-                  )
-                else
-                  Text(
-                    card.audioPath != null
-                        ? '尚未转写，可在「详细记录」中补充。'
-                        : '暂无文字记录。',
-                    style: TextStyle(fontSize: 13, height: 1.5, color: c.textMuted),
-                  ),
-                if (card.audioPath != null) ...<Widget>[
-                  const SizedBox(height: Spacing.three),
-                  AudioPlayBar(relPath: card.audioPath!, label: '语音记录'),
-                ],
-                if (images.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: Spacing.four),
-                  SectionTitle(
-                    '照片',
-                    hint: '${images.length} 张',
-                  ),
-                  const SizedBox(height: Spacing.two),
-                  SizedBox(
-                    height: 96,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: images.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: Spacing.two),
-                      itemBuilder: (_, i) => GestureDetector(
-                        // 整组一起交出去 + 从点的那张开始，才能左右滑着看下一张。
-                        onTap: () => openImageViewer(context, images, initialIndex: i),
-                        child: MediaThumb(relPath: images[i], size: 96),
-                      ),
+                SizedBox(
+                  height: 96,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: images.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: Spacing.two),
+                    itemBuilder: (_, i) => GestureDetector(
+                      // 整组一起交出去 + 从点的那张开始，才能左右滑着看下一张。
+                      onTap: () => openImageViewer(context, images, initialIndex: i),
+                      child: MediaThumb(relPath: images[i], size: 96),
                     ),
                   ),
-                ],
-                if (attachmentFiles.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: Spacing.four),
-                  SectionTitle(
-                    '附件',
-                    hint: '${attachmentFiles.length} 个文件',
-                  ),
-                  const SizedBox(height: Spacing.two),
-                  for (final file in attachmentFiles) ...<Widget>[
-                    ListRow(
-                      leading: Icon(Icons.attach_file_rounded, size: 20, color: c.record),
-                      title: file.path.split(Platform.isWindows ? r'\' : '/').last,
-                      subtitle: '${(file.lengthSync() / 1024).toStringAsFixed(1)} KB',
-                      right: Icon(Icons.share_outlined, size: 18, color: c.textMuted),
-                      onTap: () {
-                        unawaited(
-                          SharePlus.instance.share(
-                            ShareParams(
-                              files: <XFile>[XFile(file.path)],
-                              title: file.path.split(Platform.isWindows ? r'\' : '/').last,
-                            ),
+                ),
+              ],
+              if (attachmentFiles.isNotEmpty) ...<Widget>[
+                const SizedBox(height: Spacing.four),
+                SectionTitle('附件', hint: '${attachmentFiles.length} 个文件'),
+                const SizedBox(height: Spacing.two),
+                for (final file in attachmentFiles) ...<Widget>[
+                  ListRow(
+                    leading: Icon(Icons.attach_file_rounded, size: 20, color: c.record),
+                    title: file.path.split(Platform.isWindows ? r'\' : '/').last,
+                    subtitle: '${(file.lengthSync() / 1024).toStringAsFixed(1)} KB',
+                    right: Icon(Icons.share_outlined, size: 18, color: c.textMuted),
+                    onTap: () {
+                      unawaited(
+                        SharePlus.instance.share(
+                          ShareParams(
+                            files: <XFile>[XFile(file.path)],
+                            title: file.path.split(Platform.isWindows ? r'\' : '/').last,
                           ),
-                        );
-                      },
-                    ),
-                    const SizedBox(height: Spacing.one),
-                  ],
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: Spacing.one),
                 ],
               ],
-            ),
-          ),
-
-          // ── 智能处理（有待办、或刚操作完、或可补分析、或有真实异常时展示） ───────────────
-          if (showProcessingPanel)
-            Panel(
-              title: '状态与处理',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  if (_actionResult != null) ...<Widget>[
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: Spacing.three,
-                        vertical: Spacing.two,
-                      ),
-                      decoration: BoxDecoration(
-                        color: _actionResult!.isError
-                            ? c.danger.withValues(alpha: 0.1)
-                            : c.record.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(Radii.md),
-                      ),
-                      child: Row(
-                        children: <Widget>[
-                          Icon(
-                            _actionResult!.isError
-                                ? Icons.error_outline_rounded
-                                : Icons.check_circle_outline_rounded,
-                            size: 18,
-                            color: _actionResult!.isError ? c.danger : c.record,
-                          ),
-                          const SizedBox(width: Spacing.two),
-                          Expanded(
-                            child: Text(
-                              _actionResult!.message,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: _actionResult!.isError ? c.danger : c.record,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: Spacing.two),
-                  ],
-                  if (card.needsOrganize)
-                    FindrButton(
-                      title: '重新整理卡片',
-                      loading: _busy,
-                      onPressed: () => _run((d) => reorganizeCard(d, card.id), '重新整理'),
-                    ),
-                  if (canReanalyze(card, ctx)) ...<Widget>[
-                    if (card.needsOrganize) const SizedBox(height: Spacing.two),
-                    FindrButton(
-                      title: '分析图片内容',
-                      variant: FindrButtonVariant.secondary,
-                      loading: _busy,
-                      onPressed: () => _confirmReanalyze(card),
-                    ),
-                  ],
-                  if (!card.needsOrganize && card.status == CardStatus.active) ...<Widget>[
-                    if (card.needsOrganize || canReanalyze(card, ctx))
-                      const SizedBox(height: Spacing.two),
-                    FindrButton(
-                      title: '重新生成卡片描述',
-                      variant: FindrButtonVariant.secondary,
-                      loading: _busy,
-                      onPressed: () => _run((d) => regenerateDesc(d, card.id), '重新生成描述'),
-                    ),
-                  ],
-                  if (card.status == CardStatus.pending ||
-                      card.status == CardStatus.pendingTranscript) ...<Widget>[
-                    const SizedBox(height: Spacing.two),
-                    FindrButton(
-                      title: '重试当前解析任务',
-                      variant: FindrButtonVariant.secondary,
-                      loading: _busy,
-                      onPressed: () => _run(
-                        (d) => advanceCard(d, card.id, vision: currentVision(rt)),
-                        '重试',
-                      ),
-                    ),
-                  ],
-                  if (showError) ...<Widget>[
-                    const SizedBox(height: Spacing.two),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: Spacing.three,
-                        vertical: Spacing.two,
-                      ),
-                      decoration: BoxDecoration(
-                        color: c.danger.withValues(alpha: 0.08),
-                        borderRadius: BorderRadius.circular(Radii.md),
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Icon(Icons.error_outline_rounded, size: 16, color: c.danger),
-                          const SizedBox(width: Spacing.two),
-                          Expanded(
-                            child: Text(
-                              '处理异常：${card.lastError}',
-                              style: TextStyle(fontSize: 12, height: 1.4, color: c.danger),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-
-          // ── 分类与位置 ───────────────────────────────────
-          Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                const SectionTitle('分类'),
-                const SizedBox(height: Spacing.two),
-                if (categories.isEmpty)
-                  Text(
-                    '暂无分类。请到「设置 → 分类标签」中添加。',
-                    style: TextStyle(fontSize: 12, color: c.textMuted),
-                  )
-                else
-                  AnimatedSize(
-                    duration: const Duration(milliseconds: 200),
-                    curve: Curves.easeInOutCubic,
-                    alignment: Alignment.topCenter,
-                    child: !_categoriesExpanded
-                        ? Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: SizedBox(
-                                  height: 32,
-                                  child: ShaderMask(
-                                    shaderCallback: (Rect bounds) {
-                                      return const LinearGradient(
-                                        begin: Alignment.centerLeft,
-                                        end: Alignment.centerRight,
-                                        colors: <Color>[
-                                          Colors.white,
-                                          Colors.white,
-                                          Colors.transparent,
-                                        ],
-                                        stops: <double>[0.0, 0.88, 1.0],
-                                      ).createShader(bounds);
-                                    },
-                                    blendMode: BlendMode.dstIn,
-                                    child: ListView.separated(
-                                      scrollDirection: Axis.horizontal,
-                                      padding: const EdgeInsets.only(right: Spacing.two),
-                                      itemCount: categories.length + 1,
-                                      separatorBuilder: (_, _) =>
-                                          const SizedBox(width: Spacing.two),
-                                      itemBuilder: (_, i) {
-                                        if (i == categories.length) {
-                                          return FindrChip(
-                                            label: '＋ 新建分类',
-                                            dense: true,
-                                            onPressed: () => Navigator.of(context).push(
-                                              MaterialPageRoute<void>(
-                                                builder: (_) => const CategoriesScreen(),
-                                              ),
-                                            ),
-                                          );
-                                        }
-                                        final cat = categories[i];
-                                        return FindrChip(
-                                          label: cat.name,
-                                          dense: true,
-                                          active: card.categoryId == cat.id,
-                                          onPressed: () => _patch(
-                                            CardPatch(
-                                              categoryId: card.categoryId == cat.id ? null : cat.id,
-                                            ),
-                                          ),
-                                        );
-                                      },
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: Spacing.two),
-                              Material(
-                                color: c.surfaceAlt,
-                                borderRadius: BorderRadius.circular(Radii.pill),
-                                child: InkWell(
-                                  onTap: () => setState(() => _categoriesExpanded = true),
-                                  borderRadius: BorderRadius.circular(Radii.pill),
-                                  child: Container(
-                                    width: 32,
-                                    height: 32,
-                                    alignment: Alignment.center,
-                                    child: Icon(
-                                      Icons.keyboard_arrow_down_rounded,
-                                      size: 20,
-                                      color: c.textSecondary,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          )
-                        : Container(
-                            decoration: BoxDecoration(
-                              color: c.surfaceAlt,
-                              borderRadius: BorderRadius.circular(Radii.md),
-                            ),
-                            padding: const EdgeInsets.all(Spacing.three),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                  children: <Widget>[
-                                    Text(
-                                      '全部分类（${categories.length}）',
-                                      style: TextStyle(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: c.textSecondary,
-                                      ),
-                                    ),
-                                    GestureDetector(
-                                      onTap: () => setState(() => _categoriesExpanded = false),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: <Widget>[
-                                          Text('收起', style: TextStyle(fontSize: 12, color: c.textMuted)),
-                                          const SizedBox(width: 2),
-                                          Icon(
-                                            Icons.keyboard_arrow_up_rounded,
-                                            size: 18,
-                                            color: c.textMuted,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: Spacing.two),
-                                Wrap(
-                                  spacing: Spacing.two,
-                                  runSpacing: Spacing.two,
-                                  children: <Widget>[
-                                    for (final cat in categories)
-                                      FindrChip(
-                                        dense: true,
-                                        label: cat.name,
-                                        active: card.categoryId == cat.id,
-                                        onPressed: () => _patch(
-                                          CardPatch(
-                                            categoryId: card.categoryId == cat.id ? null : cat.id,
-                                          ),
-                                        ),
-                                      ),
-                                    FindrChip(
-                                      label: '＋ 新建分类',
-                                      dense: true,
-                                      onPressed: () => Navigator.of(context).push(
-                                        MaterialPageRoute<void>(
-                                          builder: (_) => const CategoriesScreen(),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                  ),
+              if (!showProcessingPanel &&
+                  card.status == CardStatus.active &&
+                  !card.needsOrganize) ...<Widget>[
                 const SizedBox(height: Spacing.four),
-                const SectionTitle('位置'),
-                const SizedBox(height: Spacing.two),
-                if (card.pathNames != null)
-                  Container(
-                    padding: const EdgeInsets.all(Spacing.three),
-                    decoration: BoxDecoration(
-                      color: c.record.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(Radii.md),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: <Widget>[
-                        Icon(Icons.place_outlined, size: 18, color: c.record),
-                        const SizedBox(width: Spacing.two),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                card.pathNames!,
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  color: c.record,
-                                ),
-                              ),
-                              if (card.pathMatched == false) ...<Widget>[
-                                const SizedBox(height: 2),
-                                Text(
-                                  '解析时自动识别的新位置',
-                                  style: TextStyle(fontSize: 11.5, color: c.textMuted),
-                                ),
-                              ],
-                            ],
+                FindrButton(
+                  title: '根据修改重新生成卡片描述',
+                  variant: FindrButtonVariant.secondary,
+                  loading: _busyTask == _BusyTask.regenerateDesc,
+                  onPressed: _busy
+                      ? null
+                      : () => _run(
+                            _BusyTask.regenerateDesc,
+                            (d) => regenerateDesc(d, card.id),
+                            '重新生成描述',
                           ),
+                ),
+              ],
+            ],
+          ),
+        ),
+
+        // ── 步骤清单（按需展示） ───────────────────────────
+        Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              GestureDetector(
+                onTap: () => setState(() => _stepsOpen = !_stepsOpen),
+                behavior: HitTestBehavior.opaque,
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        steps.isEmpty ? '步骤清单（未添加）' : '步骤清单（${steps.length}）',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: c.textSecondary,
                         ),
-                        FindrButton(
-                          title: '修改',
-                          variant: FindrButtonVariant.ghost,
-                          compact: true,
-                          expand: false,
-                          onPressed: () => _pickLocation(locations),
-                        ),
-                      ],
+                      ),
                     ),
-                  )
-                else
-                  ListRow(
-                    title: '暂未指定位置',
-                    onTap: () => _pickLocation(locations),
-                    right: Text(
-                      '选择',
+                    Text(
+                      showSteps ? '收起' : '展开',
                       style: TextStyle(fontSize: 13, color: c.record),
                     ),
-                  ),
-                if (card.pathNames != null) ...<Widget>[
-                  const SizedBox(height: Spacing.two),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: FindrButton(
-                      title: '清除位置',
-                      variant: FindrButtonVariant.ghost,
-                      compact: true,
-                      expand: false,
-                      onPressed: () => _patch(
-                        const CardPatch(pathIds: null, pathNames: null),
+                  ],
+                ),
+              ),
+              if (showSteps) ...<Widget>[
+                const SizedBox(height: Spacing.three),
+                for (int i = 0; i < steps.length; i++)
+                  _StepRow(
+                    step: steps[i],
+                    onEdit: () => unawaited(_editStep(index: i)),
+                    onToggle: () => _patch(
+                      CardPatch(
+                        steps: <StepItem>[
+                          for (int j = 0; j < steps.length; j++)
+                            j == i
+                                ? StepItem(text: steps[i].text, done: !steps[i].done)
+                                : steps[j],
+                        ],
                       ),
+                      manualLog: const <String, String>{'步骤清单': ''},
                     ),
+                    onUp: i == 0 ? null : () => _moveStep(steps, i, -1),
+                    onDown: i == steps.length - 1 ? null : () => _moveStep(steps, i, 1),
+                    onDelete: () {
+                      final next = <StepItem>[...steps]..removeAt(i);
+                      _patch(
+                        CardPatch(steps: next.isEmpty ? null : next),
+                        manualLog: const <String, String>{'步骤清单': ''},
+                      );
+                    },
                   ),
-                ],
-              ],
-            ),
-          ),
-
-          // ── 详细记录 ─────────────────────────────────────
-          Panel(
-            title: '详细记录',
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                FindrField(
-                  label: '实体名称',
-                  controller: _entity,
-                  placeholder: '名称，如「备用钥匙」',
-                  onChanged: (_) => _scheduleSave(),
-                ),
-                const SizedBox(height: Spacing.four),
-                FindrField(
-                  label: '内容描述',
-                  controller: _desc,
-                  multiline: true,
-                  placeholder: '物品的外观特征、存放细节或备忘内容',
-                  onChanged: (_) => _scheduleSave(),
-                ),
-                const SizedBox(height: Spacing.four),
-                FindrField(
-                  label: '分类标签',
-                  controller: _tags,
-                  placeholder: '多个标签用逗号或顿号隔开',
-                  onChanged: (_) => _scheduleSave(),
-                ),
-                const SizedBox(height: Spacing.four),
-                FindrField(
-                  label: '原始口述 / 转写记录',
-                  controller: _transcript,
-                  multiline: true,
-                  placeholder: '录音识别的原始文本或手录原句',
-                  onChanged: (_) => _scheduleSave(),
-                ),
-                if (!showProcessingPanel &&
-                    card.status == CardStatus.active &&
-                    !card.needsOrganize) ...<Widget>[
-                  const SizedBox(height: Spacing.four),
-                  FindrButton(
-                    title: '根据修改重新生成卡片描述',
-                    variant: FindrButtonVariant.secondary,
-                    loading: _busy,
-                    onPressed: () => _run((d) => regenerateDesc(d, card.id), '重新生成描述'),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: FindrButton(
+                    title: '＋ 添加一步',
+                    variant: FindrButtonVariant.ghost,
+                    compact: true,
+                    expand: false,
+                    onPressed: () => unawaited(_editStep()),
                   ),
-                ],
+                ),
               ],
-            ),
+            ],
           ),
+        ),
+      ],
+    );
+  }
 
-          // ── 步骤清单（按需展示） ───────────────────────────
-          Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                GestureDetector(
-                  onTap: () => setState(() => _stepsOpen = !_stepsOpen),
-                  behavior: HitTestBehavior.opaque,
+  Widget _buildChatTab({
+    required BuildContext context,
+    required FindrColors c,
+    required MemoryCard card,
+    required List<CardMessage> messages,
+    required bool hasAsk,
+  }) {
+    // 兼容旧版本升上来的卡片：若 card.ask 非空且末尾尚无对应的助手气泡，展示一条待答气泡
+    final displayMessages = <CardMessage>[...messages];
+    if (hasAsk) {
+      final askText = card.ask!.trim();
+      var alreadyShown = false;
+      for (var i = displayMessages.length - 1; i >= 0; i--) {
+        if (displayMessages[i].role == CardMessageRole.system) continue;
+        if (displayMessages[i].role == CardMessageRole.assistant &&
+            displayMessages[i].content.contains(askText)) {
+          alreadyShown = true;
+        }
+        break;
+      }
+      if (!alreadyShown) {
+        displayMessages.add(
+          CardMessage(
+            id: '_pending_ask',
+            cardId: card.id,
+            role: CardMessageRole.assistant,
+            content: askText,
+            createdAt: card.updatedAt,
+          ),
+        );
+      }
+    }
+
+    final isThinking = _busyTask == _BusyTask.chat;
+    final hasTranscript = card.transcript != null && card.transcript!.trim().isNotEmpty;
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: maxContentWidth),
+        child: Column(
+          children: <Widget>[
+            Expanded(
+              child: displayMessages.isEmpty && !isThinking
+                  ? _buildEmptyChat(c, card, hasTranscript)
+                  : ListView(
+                      controller: _chatScroll,
+                      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: const EdgeInsets.fromLTRB(
+                        Spacing.four,
+                        Spacing.four,
+                        Spacing.four,
+                        Spacing.four,
+                      ),
+                      children: <Widget>[
+                        if (hasTranscript) ...<Widget>[
+                          _OriginRecordBox(text: card.transcript!.trim()),
+                          const SizedBox(height: Spacing.four),
+                        ],
+                        for (final msg in displayMessages) ...<Widget>[
+                          _ChatMessageTile(
+                            message: msg,
+                            onInspectCard: () => _tabs.animateTo(0),
+                          ),
+                          const SizedBox(height: Spacing.three),
+                        ],
+                        if (isThinking) const _ThinkingBubble(),
+                      ],
+                    ),
+            ),
+            // ── 底部固定输入栏 ─────────────────────────────
+            Container(
+              decoration: BoxDecoration(
+                color: c.surface,
+                border: Border(top: BorderSide(color: c.border)),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    Spacing.three,
+                    Spacing.two,
+                    Spacing.three,
+                    Spacing.two,
+                  ),
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
                     children: <Widget>[
                       Expanded(
-                        child: Text(
-                          steps.isEmpty ? '步骤清单（未添加）' : '步骤清单（${steps.length}）',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                            color: c.textSecondary,
+                        child: TextField(
+                          controller: _chatInput,
+                          focusNode: _chatFocus,
+                          minLines: 1,
+                          maxLines: 4,
+                          textInputAction: TextInputAction.send,
+                          onSubmitted: (_) => unawaited(_sendChat()),
+                          style: TextStyle(fontSize: 14, height: 1.4, color: c.text),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            filled: true,
+                            fillColor: c.surfaceSunken,
+                            hintText: hasAsk
+                                ? '回复上面的问题…'
+                                : '补充细节或变动，如「搬到玄关抽屉了」',
+                            hintStyle: TextStyle(fontSize: 13, color: c.textMuted),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(Radii.lg),
+                              borderSide: BorderSide.none,
+                            ),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: Spacing.three,
+                              vertical: 10,
+                            ),
                           ),
                         ),
                       ),
-                      Text(
-                        showSteps ? '收起' : '展开',
-                        style: TextStyle(fontSize: 13, color: c.record),
+                      const SizedBox(width: Spacing.two),
+                      FindrButton(
+                        title: '发送',
+                        compact: true,
+                        expand: false,
+                        loading: isThinking,
+                        onPressed: _busy ? null : () => unawaited(_sendChat()),
                       ),
                     ],
                   ),
                 ),
-                if (showSteps) ...<Widget>[
-                  const SizedBox(height: Spacing.three),
-                  for (int i = 0; i < steps.length; i++)
-                    _StepRow(
-                      step: steps[i],
-                      onEdit: () => unawaited(_editStep(index: i)),
-                      onToggle: () => _patch(
-                        CardPatch(
-                          steps: <StepItem>[
-                            for (int j = 0; j < steps.length; j++)
-                              j == i
-                                  ? StepItem(text: steps[i].text, done: !steps[i].done)
-                                  : steps[j],
-                          ],
-                        ),
-                      ),
-                      onUp: i == 0 ? null : () => _moveStep(steps, i, -1),
-                      onDown: i == steps.length - 1 ? null : () => _moveStep(steps, i, 1),
-                      onDelete: () {
-                        final next = <StepItem>[...steps]..removeAt(i);
-                        _patch(CardPatch(steps: next.isEmpty ? null : next));
-                      },
-                    ),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: FindrButton(
-                      title: '＋ 添加一步',
-                      variant: FindrButtonVariant.ghost,
-                      compact: true,
-                      expand: false,
-                      onPressed: () => unawaited(_editStep()),
-                    ),
-                  ),
-                ],
-              ],
+              ),
             ),
-          ),
+          ],
+        ),
+      ),
+    );
+  }
 
-        ],
-      ),
-      ),
+  Widget _buildEmptyChat(FindrColors c, MemoryCard card, bool hasTranscript) {
+    return ListView(
+      padding: const EdgeInsets.all(Spacing.four),
+      children: <Widget>[
+        if (hasTranscript) ...<Widget>[
+          _OriginRecordBox(text: card.transcript!.trim()),
+          const SizedBox(height: Spacing.six),
+        ] else
+          const SizedBox(height: Spacing.six),
+        Column(
+          children: <Widget>[
+            Icon(Icons.chat_bubble_outline_rounded, size: 32, color: c.textMuted),
+            const SizedBox(height: Spacing.three),
+            Text(
+              '还没有补充对话',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: c.textSecondary,
+              ),
+            ),
+            const SizedBox(height: Spacing.two),
+            Text(
+              '在下方补充位置、细节或变动，AI 会自动更新卡片信息',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, height: 1.45, color: c.textMuted),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -1046,7 +1505,10 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
     final tmp = next[i];
     next[i] = next[j];
     next[j] = tmp;
-    _patch(CardPatch(steps: next));
+    _patch(
+      CardPatch(steps: next),
+      manualLog: const <String, String>{'步骤清单': ''},
+    );
   }
 
   /// 添加/编辑步骤文字。空输入、越界都直接不写库（见 [stepsWithEditedText]）。
@@ -1105,7 +1567,10 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
     final latest = getCard(rt.driver, widget.cardId)?.steps ?? const <StepItem>[];
     final next = stepsWithEditedText(latest, index, raw);
     if (next == null) return;
-    _patch(CardPatch(steps: next));
+    _patch(
+      CardPatch(steps: next),
+      manualLog: const <String, String>{'步骤清单': ''},
+    );
   }
 
   Future<void> _confirmReanalyze(MemoryCard card) async {
@@ -1131,7 +1596,228 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
       ),
     );
     if (yes != true) return;
-    await _run((d) => reanalyzeCard(d, card.id), '补分析');
+    await _run(_BusyTask.reanalyze, (d) => reanalyzeCard(d, card.id), '补分析');
+  }
+}
+
+class _OriginRecordBox extends StatelessWidget {
+  const _OriginRecordBox({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = FindrColors.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Spacing.three,
+        vertical: Spacing.two,
+      ),
+      decoration: BoxDecoration(
+        color: c.surfaceAlt,
+        borderRadius: BorderRadius.circular(Radii.md),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            '原始记录',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: c.textMuted,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            text,
+            style: TextStyle(fontSize: 13.5, height: 1.45, color: c.textSecondary),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChatMessageTile extends StatelessWidget {
+  const _ChatMessageTile({
+    required this.message,
+    required this.onInspectCard,
+  });
+
+  final CardMessage message;
+  final VoidCallback onInspectCard;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = FindrColors.of(context);
+    switch (message.role) {
+      case CardMessageRole.system:
+        return Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Spacing.three,
+              vertical: 4,
+            ),
+            decoration: BoxDecoration(
+              color: c.surfaceAlt,
+              borderRadius: BorderRadius.circular(Radii.pill),
+            ),
+            child: Text(
+              message.content,
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 11.5, height: 1.4, color: c.textMuted),
+            ),
+          ),
+        );
+      case CardMessageRole.user:
+        return Align(
+          alignment: Alignment.centerRight,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.sizeOf(context).width * 0.78,
+            ),
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: Spacing.three,
+                vertical: 10,
+              ),
+              decoration: BoxDecoration(
+                color: c.record,
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(Radii.lg),
+                  topRight: Radius.circular(Radii.lg),
+                  bottomLeft: Radius.circular(Radii.lg),
+                  bottomRight: Radius.circular(Radii.sm),
+                ),
+              ),
+              child: Text(
+                message.content,
+                style: TextStyle(fontSize: 14, height: 1.45, color: c.recordText),
+              ),
+            ),
+          ),
+        );
+      case CardMessageRole.assistant:
+        final summary = message.summary;
+        return Align(
+          alignment: Alignment.centerLeft,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.sizeOf(context).width * 0.84,
+            ),
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: Spacing.three,
+                vertical: 10,
+              ),
+              decoration: BoxDecoration(
+                color: c.surface,
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(Radii.lg),
+                  topRight: Radius.circular(Radii.lg),
+                  bottomLeft: Radius.circular(Radii.sm),
+                  bottomRight: Radius.circular(Radii.lg),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    message.content,
+                    style: TextStyle(fontSize: 14, height: 1.45, color: c.text),
+                  ),
+                  if (summary != null && summary.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: Spacing.two),
+                    Divider(height: 1, color: c.border),
+                    const SizedBox(height: Spacing.two),
+                    GestureDetector(
+                      onTap: onInspectCard,
+                      behavior: HitTestBehavior.opaque,
+                      child: Row(
+                        children: <Widget>[
+                          Icon(
+                            Icons.check_circle_outline_rounded,
+                            size: 14,
+                            color: c.record,
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              summary,
+                              style: TextStyle(
+                                fontSize: 12,
+                                height: 1.35,
+                                color: c.record,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            '查看',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: c.record,
+                            ),
+                          ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 15,
+                            color: c.record,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        );
+    }
+  }
+}
+
+class _ThinkingBubble extends StatelessWidget {
+  const _ThinkingBubble();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = FindrColors.of(context);
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Spacing.three,
+          vertical: 10,
+        ),
+        decoration: BoxDecoration(
+          color: c.surface,
+          borderRadius: const BorderRadius.only(
+            topLeft: Radius.circular(Radii.lg),
+            topRight: Radius.circular(Radii.lg),
+            bottomLeft: Radius.circular(Radii.sm),
+            bottomRight: Radius.circular(Radii.lg),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2, color: c.record),
+            ),
+            const SizedBox(width: Spacing.two),
+            Text(
+              '正在整理并更新卡片…',
+              style: TextStyle(fontSize: 13, color: c.textSecondary),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -1251,4 +1937,3 @@ class _ActionResult {
   final bool isError;
   final int? tokens;
 }
-

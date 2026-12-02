@@ -144,11 +144,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _focus.requestFocus();
   }
 
-  Future<void> _openCard(String id) async {
+  Future<void> _openCard(String id, {int initialTab = 0}) async {
     final changed = ValueNotifier<bool>(false);
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => CardDetailScreen(cardId: id, changed: changed),
+        builder: (_) => CardDetailScreen(
+          cardId: id,
+          changed: changed,
+          initialTab: initialTab,
+        ),
       ),
     );
     final didChange = changed.value;
@@ -749,6 +753,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     highlight: answer?.hitIds.contains(card.id) ?? false,
                     note: adviceNoteOf(advice, card.id),
                     onTap: () => unawaited(_openCard(card.id)),
+                    onTapAsk: () => unawaited(_openCard(card.id, initialTab: 1)),
                   ),
                 ),
             ],

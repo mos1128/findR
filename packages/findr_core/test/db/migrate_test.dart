@@ -256,6 +256,40 @@ void main() {
     expect(listCategories(db), hasLength(2));
     expect(db.prepare('SELECT COUNT(*) AS n FROM cards').get()?['n'], 2);
   });
+
+  test('v4 升级到 v5：创建 card_messages 表并支持对话读写与级联删除', () {
+    final db = Sqlite3Driver.openInMemory();
+    addTearDown(db.close);
+    for (final statement in [
+      ...schemaV1Statements,
+      ...v2Statements,
+      ...v3Statements,
+      ...v4Statements,
+    ]) {
+      db.exec(statement);
+    }
+    db.exec('CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    db.exec("INSERT INTO schema_meta VALUES ('schema_version', '4')");
+    db.exec(
+      "INSERT INTO cards (id, status, transcript, created_at, updated_at) "
+      "VALUES ('c1', 'active', '护照在抽屉里', '2026-11-01', '2026-11-01')",
+    );
+
+    migrate(db);
+    expect(currentSchemaVersion(db), schemaVersion);
+
+    appendCardMessage(
+      db,
+      cardId: 'c1',
+      role: CardMessageRole.assistant,
+      content: '具体在哪个房间？',
+      now: DateTime.utc(2026, 11, 2),
+    );
+    expect(listCardMessages(db, 'c1'), hasLength(1));
+
+    deleteCard(db, 'c1');
+    expect(listCardMessages(db, 'c1'), isEmpty);
+  });
 }
 
 /// 用 FTS5 检索拿卡片 id（走外部内容表的 rowid 关联，与 `search/builder.dart` 同一写法）。
