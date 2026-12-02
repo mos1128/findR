@@ -305,7 +305,7 @@ ThemeData buildFindrTheme(Brightness brightness) {
   final colors = isDark ? FindrColors.dark : FindrColors.light;
   final dialogBg = isDark ? colors.surfaceAlt : colors.surface;
   // 暗色模式页面本身接近纯黑，Flutter 默认 54% 遮罩几乎挡不住背后卡片，
-  // 拉高到 72% 并配合抬升一层底色与 1px 描边，让弹窗边界一眼分明。
+  // 拉高到 72% 并配合抬升一层底色，让弹窗边界一眼分明。
   final scrimColor = isDark
       ? const Color(0xB8000000)
       : const Color(0x7A000000);
@@ -340,7 +340,6 @@ ThemeData buildFindrTheme(Brightness brightness) {
       barrierColor: scrimColor,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(Radii.md),
-        side: BorderSide(color: colors.borderStrong, width: 1),
       ),
     ),
     bottomSheetTheme: BottomSheetThemeData(

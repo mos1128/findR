@@ -11,13 +11,15 @@ A local-first personal long-term memory and retrieval app for Android. Built for
 
 Speak a note or snap a photo, and Findr organizes the rest—extracting categories, location trees, and checklists so you can retrieve them later in plain language. All data stays on your device, with Bring-Your-Own-Key (BYOK) models, no accounts, no backend servers, and no forced cloud sync.
 
-## Screenshots
+## Feature Overview
 
-| Quick Capture & Auto-Structuring | Plain-Language Search & Highlights |
-| :---: | :---: |
-| ![Quick Capture & Auto-Structuring](docs/images/01-capture-stream.jpg) | ![Plain-Language Search & Highlights](docs/images/02-locate-search.jpg) |
-| **L3 Full-Library Advice** | **Local-First & Open-Source BYOK** |
-| ![L3 Full-Library Advice](docs/images/03-l3-advice.jpg) | ![Local-First & Open-Source BYOK](docs/images/04-local-open-source.jpg) |
+![Quick Capture & Auto-Structuring](docs/images/01-capture-stream.jpg)
+
+![Plain-Language Search & Highlights](docs/images/02-locate-search.jpg)
+
+![L3 Full-Library Advice](docs/images/03-l3-advice.jpg)
+
+![Local-First & Open-Source BYOK](docs/images/04-local-open-source.jpg)
 
 ## Features
 
@@ -43,8 +45,7 @@ Speak a note or snap a photo, and Findr organizes the rest—extracting categori
 1. Download the latest `app-release.apk` from [GitHub Releases](https://github.com/mos1128/findR/releases) or [Gitee Releases](https://gitee.com/ms6/findR/releases).
 2. Install the APK on your device (enable *Install unknown apps* if prompted).
 3. Open Findr, go to *Settings -> Primary Model (LLM)*, pick a preset or enter your protocol/base URL/model name and API key, then tap *Probe* to verify connectivity.
-
-> **Upgrade Note**: Install newer APKs directly over the existing version to keep your data. Do not uninstall before exporting a backup, as the database lives in the app's private directory.
+4. (Optional) For voice input and voice search, go to *Settings -> Speech Recognition (ASR)*, select *On-device*, and download the SenseVoice offline model (~228 MB, runs locally without an API key), or configure a cloud ASR endpoint.
 
 ### Build from Source
 
@@ -65,7 +66,15 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for architecture rules, release workflow, a
 
 ## Contributing
 
-Issues and Pull Requests are welcome. Make sure static analysis and all tests pass before submitting (baseline: 339 core + 181 app tests):
+Issues and Pull Requests are welcome.
+
+1. Fork this repository
+2. Create a feature branch (`git checkout -b feature/your-feature`)
+3. Commit your changes (`git commit -m 'feat: add your feature'`)
+4. Push to the branch (`git push origin feature/your-feature`)
+5. Open a Pull Request
+
+Please ensure static analysis and tests pass before submitting:
 
 ```bash
 flutter analyze && flutter test

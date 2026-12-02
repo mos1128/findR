@@ -11,13 +11,15 @@
 
 说一句、拍一张，剩下交给它整理：自动分类、提取位置层级与步骤清单，之后用自然语言即可查回。记忆库全部留在手机本地，模型完全自配（BYOK），无账号、无服务端、不强制云同步。
 
-## 界面预览
+## 功能一览
 
-| 随手录入与自动整理 | 大白话秒查与高亮核查 |
-| :---: | :---: |
-| ![随手录入与自动整理](docs/images/01-capture-stream.jpg) | ![大白话秒查与高亮核查](docs/images/02-locate-search.jpg) |
-| **L3 整库推理裁决** | **本地优先与开源自配** |
-| ![L3 整库推理裁决](docs/images/03-l3-advice.jpg) | ![本地优先与开源自配](docs/images/04-local-open-source.jpg) |
+![随手录入与自动整理](docs/images/01-capture-stream.jpg)
+
+![大白话秒查与高亮核查](docs/images/02-locate-search.jpg)
+
+![L3 整库推理裁决](docs/images/03-l3-advice.jpg)
+
+![本地优先与开源自配](docs/images/04-local-open-source.jpg)
 
 ## 核心特性
 
@@ -43,8 +45,7 @@
 1. 前往 [GitHub Releases](https://github.com/mos1128/findR/releases) 或 [Gitee 发行版](https://gitee.com/ms6/findR/releases) 下载最新 `app-release.apk`。
 2. 传输到手机并安装（首次需允许「安装未知应用」）。
 3. 打开 App，进入「设置 → 主模型 (LLM)」，选择常用预设或手动填写协议、地址与模型名，填入 API Key 并点击「探测」确认可用。
-
-> **升级提示**：新版本直接覆盖安装即可保留全部数据。记忆库位于应用私有目录，卸载会清空数据，换机或卸载前请先导出备份。
+4. （可选）如需语音录入或语音检索，进入「设置 → 语音识别 (ASR)」，选择「本机」并下载 SenseVoice 离线模型（约 228 MB，下载后本地离线转写、无需 API Key），也可配置云端 ASR 接口。
 
 ### 从源码构建
 
@@ -65,7 +66,15 @@ flutter build apk --release --target-platform android-arm64
 
 ## 贡献
 
-欢迎提交 Issue 与 Pull Request。提交前请确保静态分析与测试全部通过（当前基线：core 339 条 + app 181 条）：
+欢迎提交 Issue 与 Pull Request。
+
+1. Fork 本仓库
+2. 创建特性分支（`git checkout -b feature/your-feature`）
+3. 提交更改（`git commit -m 'feat: add your feature'`）
+4. 推送到分支（`git push origin feature/your-feature`）
+5. 开启 Pull Request
+
+提交前请确保静态分析与测试全部通过：
 
 ```bash
 flutter analyze && flutter test
