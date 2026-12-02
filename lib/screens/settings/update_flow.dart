@@ -62,7 +62,6 @@ AlertDialog _sourceDialog(
   final c = FindrColors.of(ctx);
   final notes = releaseNotesForApp(info.notes) ?? '暂无更新说明。';
   return AlertDialog(
-    backgroundColor: c.surface,
     titlePadding: const EdgeInsets.fromLTRB(Spacing.four, Spacing.four, Spacing.four, 0),
     contentPadding: const EdgeInsets.fromLTRB(Spacing.four, Spacing.three, Spacing.four, Spacing.three),
     actionsPadding: const EdgeInsets.fromLTRB(Spacing.four, 0, Spacing.four, Spacing.two),

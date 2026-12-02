@@ -216,10 +216,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
-          backgroundColor: c.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(Radii.lg),
-          ),
           title: Text(
             '无法语音搜索',
             style: TextStyle(

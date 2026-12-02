@@ -595,7 +595,6 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: c.surface,
         title: Text('删除本机模型？', style: TextStyle(fontSize: 16, color: c.text)),
         content: Text(
           '本机转写随即不可用，重新下载需要 $mb。',

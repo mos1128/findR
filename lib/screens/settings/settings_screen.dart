@@ -73,7 +73,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }) {
     final c = FindrColors.of(ctx);
     return AlertDialog(
-      backgroundColor: c.surface,
       title: Text(
         title,
         style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: c.text),

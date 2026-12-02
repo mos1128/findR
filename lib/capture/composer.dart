@@ -246,10 +246,6 @@ class _ComposerState extends State<Composer> {
     return showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: c.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(Radii.lg),
-        ),
         title: Text(
           title,
           style: TextStyle(

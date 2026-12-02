@@ -17,10 +17,6 @@ Future<void> showRecordAlert(BuildContext context, RecorderError error) async {
   await showDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
-      backgroundColor: c.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(Radii.lg),
-      ),
       title: Text(
         '无法录音',
         style: TextStyle(

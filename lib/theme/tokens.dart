@@ -301,7 +301,14 @@ const double maxContentWidth = 800;
 /// 覆写越多，将来升 Flutter 时被改名的 API 就越多（`CardTheme` → `CardThemeData` 那类）。
 /// 需要定制的组件都在 `ui/kit.dart` 里自己画。
 ThemeData buildFindrTheme(Brightness brightness) {
-  final colors = brightness == Brightness.dark ? FindrColors.dark : FindrColors.light;
+  final isDark = brightness == Brightness.dark;
+  final colors = isDark ? FindrColors.dark : FindrColors.light;
+  final dialogBg = isDark ? colors.surfaceAlt : colors.surface;
+  // 暗色模式页面本身接近纯黑，Flutter 默认 54% 遮罩几乎挡不住背后卡片，
+  // 拉高到 72% 并配合抬升一层底色与 1px 描边，让弹窗边界一眼分明。
+  final scrimColor = isDark
+      ? const Color(0xB8000000)
+      : const Color(0x7A000000);
   final scheme = ColorScheme.fromSeed(
     seedColor: colors.record,
     brightness: brightness,
@@ -324,6 +331,22 @@ ThemeData buildFindrTheme(Brightness brightness) {
     // 输入法弹出的那层「候选词条」颜色跟着走，免得暗色下刺眼
     canvasColor: colors.surface,
     splashFactory: InkSparkle.splashFactory,
+    // 全仓所有 showDialog / AlertDialog 统一走这里：改这一处即全部生效。
+    dialogTheme: DialogThemeData(
+      backgroundColor: dialogBg,
+      surfaceTintColor: Colors.transparent,
+      elevation: 16,
+      shadowColor: isDark ? const Color(0x99000000) : const Color(0x33000000),
+      barrierColor: scrimColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(Radii.md),
+        side: BorderSide(color: colors.borderStrong, width: 1),
+      ),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      modalBarrierColor: scrimColor,
+      surfaceTintColor: Colors.transparent,
+    ),
     extensions: <ThemeExtension<dynamic>>[colors],
   );
 }

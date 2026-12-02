@@ -1062,7 +1062,6 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
     final raw = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: c.surface,
         title: Text(
           index == null ? '添加步骤' : '编辑步骤',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: c.text),
@@ -1080,7 +1079,7 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
             hintText: '例如：把护照放进随身包',
             hintStyle: TextStyle(fontSize: 13, color: c.textMuted),
             filled: true,
-            fillColor: c.surfaceAlt,
+            fillColor: c.surfaceSunken,
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(Radii.md),
               borderSide: BorderSide.none,
@@ -1114,7 +1113,6 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: c.surface,
         title: Text('补分析会覆盖结构化字段', style: TextStyle(fontSize: 16, color: c.text)),
         content: Text(
           '重跑后，实体、位置、标签都按图片重写。',

@@ -45,7 +45,6 @@ class _ArchivedScreenState extends ConsumerState<ArchivedScreen> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: c.surface,
         title: Text('彻底删除这张卡片？', style: TextStyle(fontSize: 16, color: c.text)),
         content: Text(
           '图片和录音会一起删掉，不可恢复。',

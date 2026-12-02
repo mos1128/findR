@@ -77,12 +77,10 @@ class _LocationsScreenState extends ConsumerState<LocationsScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: c.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Radii.lg)),
         title: Text('重命名位置', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: c.text)),
         content: Container(
           decoration: BoxDecoration(
-            color: c.surfaceAlt,
+            color: c.surfaceSunken,
             borderRadius: BorderRadius.circular(Radii.md),
           ),
           padding: const EdgeInsets.symmetric(horizontal: Spacing.three),
@@ -145,7 +143,6 @@ class _LocationsScreenState extends ConsumerState<LocationsScreen> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: c.surface,
         title: Text('删除「${node.name}」？', style: TextStyle(fontSize: 16, color: c.text)),
         content: Text(
           '下面还有子位置，或被卡片用着，删不了。',

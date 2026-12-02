@@ -77,7 +77,6 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
   }) {
     final c = FindrColors.of(ctx);
     return AlertDialog(
-      backgroundColor: c.surface,
       title: Text(
         title,
         style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: c.text),
@@ -131,7 +130,6 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: c.surface,
         title: Text(
           '系统信息',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: c.text),

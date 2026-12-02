@@ -178,7 +178,6 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: c.surface,
         title: Text(
           '全量导入会清空本机数据',
           style: TextStyle(fontSize: 16, color: c.text),
@@ -239,7 +238,6 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: c.surface,
         title: Text(title, style: TextStyle(fontSize: 16, color: c.text)),
         content: Text(
           body,

@@ -87,7 +87,6 @@ class _CategoriesScreenState extends ConsumerState<CategoriesScreen> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: c2.surface,
         title: Text('删除「${c.name}」？', style: TextStyle(fontSize: 16, color: c2.text)),
         content: Text(
           '卡片会变成「无分类」，不会丢。',

@@ -321,7 +321,6 @@ class _MemoryStreamScreenState extends ConsumerState<MemoryStreamScreen>
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: c.surface,
         title: Text(
           cards.length == 1 ? '删除这张卡片？' : '删除这 ${cards.length} 张卡片？',
           style: TextStyle(fontSize: 16, color: c.text),

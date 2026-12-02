@@ -14,16 +14,6 @@ import '../../theme/tokens.dart';
 import '../../ui/kit.dart';
 import '../../ui/runtime_fallback.dart';
 
-/// 设置页那一行要显示的状态：「2 条已修改 · 1 条默认已更新」。
-String promptOverridesSummary(SqliteDriver db) {
-  final all = readPromptOverrides(db);
-  if (all.isEmpty) return '全部为默认';
-  final stale = all.entries
-      .where((e) => e.value.preset != promptPresetHash(e.key))
-      .length;
-  return stale == 0 ? '${all.length} 条已修改' : '${all.length} 条已修改 · $stale 条默认已更新';
-}
-
 enum _PromptState {
   defaults,
 
@@ -75,8 +65,10 @@ class _PromptsScreenState extends ConsumerState<PromptsScreen> {
         ),
         children: <Widget>[
           Panel(
-            title: '当前设置',
-            hint: promptOverridesSummary(rt.driver),
+            padding: const EdgeInsets.symmetric(
+              horizontal: Spacing.four,
+              vertical: Spacing.two,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
@@ -162,7 +154,6 @@ class _PromptEditorScreenState extends ConsumerState<_PromptEditorScreen> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: c.surface,
         title: Text(title, style: TextStyle(fontSize: 16, color: c.text)),
         content: Text(
           body,
