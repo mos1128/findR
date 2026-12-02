@@ -7,9 +7,9 @@
 [![SQLite](https://img.shields.io/badge/SQLite-FTS5%20%2B%20trigram-003B57.svg)](https://www.sqlite.org/)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A local-first personal long-term memory and retrieval app for Android. Built for three low-frequency but frustrating problems: **where things are stored**, **ad-hoc reminders**, and **multi-step procedures**.
+Findr is an Android memory assistant for the low-frequency things you always forget: **where items are stored**, **ad-hoc reminders**, and **multi-step procedures**.
 
-Speak a note or snap a photo, and Findr organizes the rest—extracting categories, location trees, and checklists so you can retrieve them later in plain language. All data stays on your device, with Bring-Your-Own-Key (BYOK) models, no accounts, no backend servers, and no forced cloud sync.
+Snap a photo or speak a note, and Findr organizes the rest—sorting categories, location trees, and checklists so you can find them later in plain language. All data stays on your phone with no account, no third-party servers, and your own model API key.
 
 ## Feature Overview
 
@@ -23,14 +23,14 @@ Speak a note or snap a photo, and Findr organizes the rest—extracting categori
 
 ## Features
 
-- **Multimodal Capture & Share Target**: Combine text, camera/burst photos, gallery images, voice memos, and plain-text files (`txt / md / markdown / json / csv / tsv / log / yaml / yml`, up to 20,000 chars per file), or share directly from other apps into Findr.
-- **Save-First, Parse-Later**: Captures are persisted locally immediately so nothing is lost offline; pending items are parsed automatically once connectivity returns. Vision analysis can be toggled per capture to save tokens and run later in one tap.
-- **On-Device & Cloud Speech Recognition**: Built-in offline transcription powered by SenseVoice (no network or API key required), alongside cloud ASR support.
-- **Three-Tier Retrieval**: Lookup queries translate your question into local SQLite (FTS5 + trigram) filters with progressive relaxation (L1) and optional answer synthesis (L2); advice queries rank up to 200 inventory entries for the model to classify into *Essential / Situational / Missing* (L3).
-- **Automatic Structuring & Customization**: Automatically extracts entities, categories, hierarchical locations (*Room -> Furniture -> Container*), and step lists. Missing details trigger inline follow-up prompts; categories, locations, and all four system prompts are customizable.
-- **BYOK Model Support**: Compatible with Anthropic, OpenAI Chat Completions, and OpenAI Responses protocols (DeepSeek, Qwen, Kimi, OpenAI, Anthropic, etc.), with API keys stored in the system keystore.
-- **Full Backup & Archiving**: One-tap export/import via `.findrpack` archives (incremental merge or full restore, including media and configuration), plus archiving and batch management.
-- **In-App Updates**: Dual-channel release checks and downloads via GitHub and Gitee, with customizable GitHub mirror acceleration and automatic fallback.
+- **Capture with Photos, Voice, and Text**: Mix camera/burst photos, gallery images, voice memos, typed notes, and plain-text files (`txt / md / markdown / json / csv / tsv / log / yaml / yml`, up to 20,000 chars per file), or share directly from other apps into Findr.
+- **Capture Anytime, Even Offline**: Notes and media are saved to your device immediately and processed automatically once you are back online. Vision analysis can be turned off per capture to save tokens and triggered later in one tap.
+- **On-Device Offline Speech Recognition**: Built-in SenseVoice transcription works offline on your phone without an API key, alongside optional cloud ASR support.
+- **Find Items or Ask for Advice**: Ask "Where is my passport?" for fast on-device search with automatic fallback and a summarized answer; ask "What should I pack?" to have the model review your library and group items into *Essential / Situational / Missing*.
+- **Automatic Organization, Fully Editable**: Extracts items, categories, hierarchical locations (*Room -> Furniture -> Container*), and step checklists. Missing details trigger inline follow-up questions; categories, locations, and all four prompts can be customized.
+- **No Accounts, Bring Your Own Model**: No sign-up, no hosted backend, and no subscriptions. Supports Anthropic, OpenAI Chat Completions, and OpenAI Responses protocols (DeepSeek, Qwen, Kimi, OpenAI, Anthropic, etc.), with keys stored in the system keystore.
+- **One-Tap Backup & Archiving**: Export or import complete `.findrpack` backups (incremental merge or full restore, including media and model settings), plus archiving and batch management.
+- **In-App Updates**: Check and install updates from GitHub or Gitee, with customizable GitHub mirror acceleration and automatic fallback.
 
 ## Usage Notes
 
