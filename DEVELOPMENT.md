@@ -32,7 +32,7 @@ cd packages/findr_core && dart test          # 只测 core（快）
 bash release.sh                              # 发版
 ```
 
-**基线不许破**：core 344 条 + app 185 条，静态分析干净。
+**基线不许破**：core 344 条 + app 188 条，静态分析干净。
 
 ## 关键约束
 
@@ -109,7 +109,7 @@ bash release.sh
 # → 等 CI 出包（十几分钟）→ 本机建 Gitee 发行版 → 传附件 → 按字节数校验 → 清旧版
 ```
 
-**CI 自动**（`.github/workflows/flutter.yml`）：跑测试（core 344 条 + app 185 条，约 2.5 分钟）→ 构建 APK → 发 GitHub 发布 → 镜像代码到 Gitee。**Gitee 的发行版 CI 不碰。**
+**CI 自动**（`.github/workflows/flutter.yml`）：跑测试（core 344 条 + app 188 条，约 2.5 分钟）→ 构建 APK → 发 GitHub 发布 → 镜像代码到 Gitee。**Gitee 的发行版 CI 不碰。**
 
 **CI 跑在什么环境上**：GitHub 托管的 `ubuntu-24.04` runner。每次都是**全新虚拟机、跑完即销毁** —— 什么都不会留到下一次（不用 Actions 缓存，理由见下）。镜像由 GitHub **每周重建**，`ubuntu-24.04` 这个标签一直指向最新一版，所以它预装的版本会慢慢往前漂（换 Ubuntu 大版本才会新增 `ubuntu-26.04` 这类标签，不会悄悄升级）。
 

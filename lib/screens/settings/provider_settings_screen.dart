@@ -19,6 +19,7 @@ import 'dart:typed_data';
 import 'package:findr_core/findr_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 
 import '../../platform/asr_model.dart';
 import '../../platform/local_asr.dart';
@@ -73,9 +74,13 @@ class ProviderSettingsScreen extends ConsumerStatefulWidget {
   const ProviderSettingsScreen({
     super.key,
     this.initialSlot = ProviderSlot.llm,
+    this.httpClient,
   });
 
   final ProviderSlot initialSlot;
+
+  /// 测试注入用；生产为 null，走默认网络。
+  final http.Client? httpClient;
 
   @override
   ConsumerState<ProviderSettingsScreen> createState() => _ProviderSettingsScreenState();
@@ -92,6 +97,7 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
 
   bool _busy = false;
   String? _probeText;
+  bool _probeFailed = false;
   bool _loaded = false;
   bool _obscureKey = true;
   bool _presetsExpanded = false;
@@ -145,6 +151,7 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
       _model.text = rt.asr?.model ?? '';
       _apiKey.text = rt.asrKey ?? '';
       _engine = rt.asr?.engine ?? AsrEngine.cloud;
+      _probeText = null;
     } else {
       final llm = rt.llm;
       _providerType = llm?.providerType ?? ProviderType.anthropic;
@@ -152,7 +159,12 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
       _model.text = llm?.model ?? '';
       _userAgent.text = llm?.userAgent ?? '';
       _apiKey.text = rt.llmKey ?? '';
+      final caps = llm?.capabilities;
+      _probeText = (caps != null && caps.probedModel == (llm?.model ?? ''))
+          ? _cachedProbeSummary(caps)
+          : null;
     }
+    _probeFailed = false;
   }
 
   RuntimeState get _rt {
@@ -168,30 +180,40 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
     // 切槽位时把字段换成那个槽位的当前值 —— 两个槽位的地址/模型名通常完全不同，
     // 留着上一个框里的内容会让人误以为「没保存上」
     if (next == ProviderSlot.llm) {
-      _baseUrl.text = rt.llm?.baseUrl ?? '';
-      _model.text = rt.llm?.model ?? '';
-      _providerType = rt.llm?.providerType ?? ProviderType.anthropic;
-      _userAgent.text = rt.llm?.userAgent ?? '';
+      final llm = rt.llm;
+      _baseUrl.text = llm?.baseUrl ?? '';
+      _model.text = llm?.model ?? '';
+      _providerType = llm?.providerType ?? ProviderType.anthropic;
+      _userAgent.text = llm?.userAgent ?? '';
       _apiKey.text = rt.llmKey ?? '';
+      final caps = llm?.capabilities;
+      _probeText = (caps != null && caps.probedModel == (llm?.model ?? ''))
+          ? _cachedProbeSummary(caps)
+          : null;
     } else {
       _baseUrl.text = rt.asr?.baseUrl ?? '';
       _model.text = rt.asr?.model ?? '';
       _apiKey.text = rt.asrKey ?? '';
       _engine = rt.asr?.engine ?? AsrEngine.cloud;
+      _probeText = null;
     }
-    _probeText = null;
+    _probeFailed = false;
     _presetsExpanded = false;
-    _dropPreset();
+    _dropPreset(clearProbe: false);
     setState(() {});
   }
 
-  /// 用户手改了地址或模型名：预设的选中态与回声都不再成立。
-  void _dropPreset() {
+  /// 用户手改了配置字段：预设选中态与上次检测失败标记都作废。
+  void _dropPreset({bool clearProbe = true}) {
     _filledTimer?.cancel();
-    if (_applied == null && !_filledOn) return;
+    final needUpdate =
+        _applied != null || _filledOn || _probeFailed || (clearProbe && _probeText != null);
+    if (!needUpdate) return;
     setState(() {
       _applied = null;
       _filledOn = false;
+      _probeFailed = false;
+      if (clearProbe) _probeText = null;
     });
   }
 
@@ -206,6 +228,7 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
       _baseUrl.text = preset.baseUrl;
       _model.text = preset.model;
       _probeText = null;
+      _probeFailed = false;
       _applied = preset;
       _filled = '已填入 ${preset.model}';
       _filledOn = true;
@@ -377,80 +400,128 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
     baseUrl: _baseUrl.text.trim().isEmpty ? null : _baseUrl.text.trim(),
   );
 
-  Future<void> _save() async {
-    setState(() {
-      _busy = true;
-      _probeText = null;
-    });
-    try {
-      final rt = _rt;
-      final key = _apiKey.text.trim();
-      await ref.read(apiKeyStoreProvider).write(
-        _slot == ProviderSlot.llm ? ApiKeySlot.llm : ApiKeySlot.asr,
-        key,
+  /// 将当前表单写入安全存储与设置表，并刷新运行时快照。
+  Future<void> _persistCurrent(
+    RuntimeState rt, {
+    CapabilityCache? llmCapabilities,
+  }) async {
+    final key = _apiKey.text.trim();
+    await ref.read(apiKeyStoreProvider).write(
+      _slot == ProviderSlot.llm ? ApiKeySlot.llm : ApiKeySlot.asr,
+      key,
+    );
+    if (_slot == ProviderSlot.llm) {
+      final base = _buildLlm(rt, keepCaps: false);
+      writeLlmSettings(
+        rt.driver,
+        LlmSettings(
+          providerType: base.providerType,
+          baseUrl: base.baseUrl,
+          model: base.model,
+          userAgent: base.userAgent,
+          capabilities: llmCapabilities,
+        ),
       );
-      if (_slot == ProviderSlot.llm) {
-        writeLlmSettings(rt.driver, _buildLlm(rt));
-      } else {
-        writeAsrSettings(rt.driver, _buildAsr());
-      }
-      await ref.read(runtimeProvider.notifier).refresh();
-      if (!mounted) return;
-      showFindrToast(context, '已保存');
-    } catch (e) {
-      if (mounted) showFindrToast(context, '保存失败：${plainError(e)}', error: true);
-    } finally {
-      if (mounted) setState(() => _busy = false);
+    } else {
+      writeAsrSettings(rt.driver, _buildAsr());
     }
+    await ref.read(runtimeProvider.notifier).refresh();
   }
 
-  Future<void> _probe() async {
+  /// 主操作：云端配置先检测再保存，确保落库时即拿到准确的视觉与结构化输出能力；
+  /// 本机 ASR 与「全部留空以清除配置」则直接保存。
+  Future<void> _saveAndProbe() async {
+    final rt = _rt;
+    final isLlm = _slot == ProviderSlot.llm;
+    final isLocalAsr = !isLlm && _engine == AsrEngine.local;
+
+    if (isLocalAsr) {
+      setState(() {
+        _busy = true;
+        _probeFailed = false;
+      });
+      try {
+        await _persistCurrent(rt);
+        if (!mounted) return;
+        showFindrToast(context, '已保存');
+      } catch (e) {
+        if (mounted) showFindrToast(context, '保存失败：${plainError(e)}', error: true);
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+      return;
+    }
+
+    final baseUrl = _baseUrl.text.trim();
+    final model = _model.text.trim();
+    final key = _apiKey.text.trim();
+
+    // 全部清空视为显式清除当前槽位配置，无需发请求
+    if (baseUrl.isEmpty && model.isEmpty && key.isEmpty) {
+      setState(() {
+        _busy = true;
+        _probeText = null;
+        _probeFailed = false;
+      });
+      try {
+        await _persistCurrent(rt);
+        if (!mounted) return;
+        showFindrToast(context, isLlm ? '已清空主模型配置' : '已清空语音识别配置');
+      } catch (e) {
+        if (mounted) showFindrToast(context, '保存失败：${plainError(e)}', error: true);
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+      return;
+    }
+
+    if (baseUrl.isEmpty || model.isEmpty) {
+      showFindrToast(context, '请填写服务地址与模型名称', error: true);
+      return;
+    }
+
     setState(() {
       _busy = true;
       _probeText = null;
+      _probeFailed = false;
     });
+    final opts = AdapterOptions(client: widget.httpClient);
     try {
-      final rt = _rt;
-      final key = _apiKey.text.trim().isNotEmpty ? _apiKey.text.trim() : null;
-      if (_slot == ProviderSlot.llm) {
+      if (isLlm) {
         final cfg = _buildLlm(rt, keepCaps: false);
-        final adapter = makeLlmAdapter(cfg);
-        final stored = key ?? rt.llmKey;
-        final caps = await probeLlm(adapter, toProviderConfig(cfg, stored));
-        writeLlmSettings(
-          rt.driver,
-          LlmSettings(
-            providerType: cfg.providerType,
-            baseUrl: cfg.baseUrl,
-            model: cfg.model,
-            userAgent: cfg.userAgent,
-            capabilities: CapabilityCache(
-              text: caps.text,
-              textDetail: caps.textDetail,
-              vision: caps.vision,
-              visionDetail: caps.visionDetail,
-              visionStatus: caps.visionStatus,
-              structuredOutput: caps.structuredOutput,
-              structuredOutputDetail: caps.structuredOutputDetail,
-              // ⚠️ 必须用 isoUtc()，与库里其余时间列同口径
-              probedAt: isoUtc(DateTime.now()),
-              probedModel: cfg.model,
-            ),
-          ),
+        final adapter = makeLlmAdapter(cfg, opts);
+        final caps = await probeLlm(adapter, toProviderConfig(cfg, key.isEmpty ? null : key));
+        if (!caps.text) {
+          if (!mounted) return;
+          setState(() {
+            _probeText = _probeSummary(caps);
+            _probeFailed = true;
+          });
+          showFindrToast(context, '检测失败，配置尚未保存', error: true);
+          return;
+        }
+        final cache = CapabilityCache(
+          text: caps.text,
+          textDetail: caps.textDetail,
+          vision: caps.vision,
+          visionDetail: caps.visionDetail,
+          visionStatus: caps.visionStatus,
+          structuredOutput: caps.structuredOutput,
+          structuredOutputDetail: caps.structuredOutputDetail,
+          // ⚠️ 必须用 isoUtc()，与库里其余时间列同口径
+          probedAt: isoUtc(DateTime.now()),
+          probedModel: cfg.model,
         );
-        await ref.read(runtimeProvider.notifier).refresh();
+        await _persistCurrent(rt, llmCapabilities: cache);
         if (!mounted) return;
-        setState(() => _probeText = _probeSummary(caps));
-      } else if (_engine == AsrEngine.local) {
-        // 静音走一遍完整链路：能回来就说明模型载入成功（慢的就是这一步）。
-        // 返回值不显示 —— 静音里没有人声，模型只会吐一个随机的字，看着像识别错了。
-        await LocalAsr.instance.transcribe(Float32List(speechSampleRate));
-        if (!mounted) return;
-        setState(() => _probeText = '● 本机模型：正常 — 已载入');
+        setState(() {
+          _probeText = _probeSummary(caps);
+          _probeFailed = false;
+        });
+        showFindrToast(context, '已检测并保存');
       } else {
         final cfg = _buildAsr();
-        final adapter = makeAsrAdapter(cfg, const DeviceMediaIo());
-        final stored = key ?? rt.asrKey;
+        final adapter = makeAsrAdapter(cfg, const DeviceMediaIo(), opts);
         // 用内嵌的 1 秒 WAV 试转一次，能返回就算通了
         final res = await adapter.transcribe(
           TranscribeRequest(
@@ -458,13 +529,57 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
             filename: 'probe.wav',
             timeoutMs: 60000,
           ),
-          toAsrProviderConfig(cfg, stored),
+          toAsrProviderConfig(cfg, key.isEmpty ? null : key),
         );
+        await _persistCurrent(rt);
         if (!mounted) return;
-        setState(() => _probeText = '● ASR 语音识别：正常 — 返回：${res.text.isEmpty ? '（空音频正常连通）' : res.text}');
+        setState(() {
+          _probeText = '● ASR 语音识别：正常 — 返回：${res.text.isEmpty ? '（空音频正常连通）' : res.text}';
+          _probeFailed = false;
+        });
+        showFindrToast(context, '已检测并保存');
       }
     } catch (e) {
-      if (mounted) setState(() => _probeText = '○ 检测失败：$e');
+      if (mounted) {
+        setState(() {
+          _probeText = '○ 检测失败：${plainError(e)}';
+          _probeFailed = true;
+        });
+        showFindrToast(context, '检测失败，配置尚未保存', error: true);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// 检测失败后的显式逃生口（如离线预配）：跳过检测直接保存，不写入能力缓存。
+  Future<void> _saveWithoutProbe() async {
+    setState(() => _busy = true);
+    try {
+      await _persistCurrent(_rt);
+      if (!mounted) return;
+      setState(() => _probeFailed = false);
+      showFindrToast(context, '已保存，尚未通过检测');
+    } catch (e) {
+      if (mounted) showFindrToast(context, '保存失败：${plainError(e)}', error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// 本机语音模型自检：静音走一遍完整载入与推理链路。
+  Future<void> _probeLocalAsr() async {
+    setState(() {
+      _busy = true;
+      _probeText = null;
+      _probeFailed = false;
+    });
+    try {
+      await LocalAsr.instance.transcribe(Float32List(speechSampleRate));
+      if (!mounted) return;
+      setState(() => _probeText = '● 本机模型：正常 — 已载入');
+    } catch (e) {
+      if (mounted) setState(() => _probeText = '○ 检测失败：${plainError(e)}');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -525,13 +640,20 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
             variant: FindrButtonVariant.secondary,
             onPressed: () => _cancel?.cancel(),
           )
-        else if (installed)
+        else if (installed) ...<Widget>[
+          FindrButton(
+            title: '检测本机模型',
+            variant: FindrButtonVariant.secondary,
+            loading: _busy,
+            onPressed: _probeLocalAsr,
+          ),
+          const SizedBox(height: Spacing.two),
           FindrButton(
             title: '删除模型',
-            variant: FindrButtonVariant.secondary,
+            variant: FindrButtonVariant.ghost,
             onPressed: _removeModel,
-          )
-        else
+          ),
+        ] else
           FindrButton(title: '下载模型', onPressed: _downloadModel),
       ],
     );
@@ -685,13 +807,21 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
                       FindrChip(
                         label: '云端',
                         active: _engine == AsrEngine.cloud,
-                        onPressed: () => setState(() => _engine = AsrEngine.cloud),
+                        onPressed: () => setState(() {
+                          _engine = AsrEngine.cloud;
+                          _probeText = null;
+                          _probeFailed = false;
+                        }),
                       ),
                       const SizedBox(width: Spacing.two),
                       FindrChip(
                         label: '本机',
                         active: _engine == AsrEngine.local,
-                        onPressed: () => setState(() => _engine = AsrEngine.local),
+                        onPressed: () => setState(() {
+                          _engine = AsrEngine.local;
+                          _probeText = null;
+                          _probeFailed = false;
+                        }),
                       ),
                     ],
                   ),
@@ -713,21 +843,31 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
                           FindrChip(
                             label: ProviderType.anthropic.wire,
                             active: _providerType == ProviderType.anthropic,
-                            onPressed: () => setState(() => _providerType = ProviderType.anthropic),
+                            onPressed: () => setState(() {
+                              _providerType = ProviderType.anthropic;
+                              _probeText = null;
+                              _probeFailed = false;
+                            }),
                           ),
                           const SizedBox(width: Spacing.two),
                           FindrChip(
                             label: ProviderType.openaiCompat.wire,
                             active: _providerType == ProviderType.openaiCompat,
-                            onPressed: () =>
-                                setState(() => _providerType = ProviderType.openaiCompat),
+                            onPressed: () => setState(() {
+                              _providerType = ProviderType.openaiCompat;
+                              _probeText = null;
+                              _probeFailed = false;
+                            }),
                           ),
                           const SizedBox(width: Spacing.two),
                           FindrChip(
                             label: ProviderType.openaiResponses.wire,
                             active: _providerType == ProviderType.openaiResponses,
-                            onPressed: () =>
-                                setState(() => _providerType = ProviderType.openaiResponses),
+                            onPressed: () => setState(() {
+                              _providerType = ProviderType.openaiResponses;
+                              _probeText = null;
+                              _probeFailed = false;
+                            }),
                           ),
                         ],
                       ),
@@ -763,6 +903,9 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
                     controller: _apiKey,
                     obscure: _obscureKey,
                     placeholder: 'sk-...',
+                    onChanged: (_) {
+                      if (_probeFailed) setState(() => _probeFailed = false);
+                    },
                     suffixIcon: IconButton(
                       icon: Icon(
                         _obscureKey ? Icons.visibility_outlined : Icons.visibility_off_outlined,
@@ -779,6 +922,9 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
                       label: 'User-Agent',
                       controller: _userAgent,
                       placeholder: 'Findr/1.0',
+                      onChanged: (_) {
+                        if (_probeFailed) setState(() => _probeFailed = false);
+                      },
                     ),
                   ],
                 ] else
@@ -786,39 +932,38 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
               ],
             ),
           ),
-          Panel(
-            title: isLlm || _engine == AsrEngine.cloud ? '服务连通性与能力检测' : '模型自检',
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                FindrButton(
-                  title: isLlm || _engine == AsrEngine.cloud ? '开始检测连接' : '检测本机模型',
-                  variant: FindrButtonVariant.secondary,
-                  loading: _busy,
-                  onPressed: () => _probe(),
-                ),
-                if (_probeText != null) ...<Widget>[
-                  const SizedBox(height: Spacing.three),
-                  Container(
-                    decoration: BoxDecoration(
-                      color: c.surfaceAlt,
-                      borderRadius: BorderRadius.circular(Radii.sm),
-                    ),
-                    padding: const EdgeInsets.all(Spacing.three),
-                    child: Text(
-                      _probeText!,
-                      style: TextStyle(fontSize: 12.5, height: 1.5, color: c.textSecondary),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
           FindrButton(
-            title: '保存配置',
+            title: isLlm || _engine == AsrEngine.cloud ? '检测并保存' : '保存配置',
             loading: _busy,
-            onPressed: () => _save(),
+            onPressed: _saveAndProbe,
           ),
+          if (_probeText != null)
+            Container(
+              decoration: BoxDecoration(
+                color: _probeFailed ? c.danger.withValues(alpha: 0.08) : c.surfaceAlt,
+                borderRadius: BorderRadius.circular(Radii.sm),
+                border: _probeFailed ? Border.all(color: c.danger.withValues(alpha: 0.35)) : null,
+              ),
+              padding: const EdgeInsets.all(Spacing.three),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text(
+                    _probeText!,
+                    style: TextStyle(fontSize: 12.5, height: 1.5, color: c.textSecondary),
+                  ),
+                  if (_probeFailed) ...<Widget>[
+                    const SizedBox(height: Spacing.three),
+                    FindrButton(
+                      title: '仍然保存',
+                      variant: FindrButtonVariant.ghost,
+                      loading: _busy,
+                      onPressed: _saveWithoutProbe,
+                    ),
+                  ],
+                ],
+              ),
+            ),
         ],
       ),
     );
@@ -842,9 +987,35 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
       StructuredOutputMode.jsonObject => '● 结构化输出：${caps.structuredOutputDetail}',
       StructuredOutputMode.none => '○ 结构化输出：${caps.structuredOutputDetail}',
     };
-    final tail = caps.text
-        ? ''
-        : '\n\n核对 Base URL、API Key 与模型名。';
+    final tail = caps.text ? '' : '\n\n核对 Base URL、API Key 与模型名。';
     return '$connectivity\n$vision\n$structured$tail';
+  }
+
+  /// 回显已落库的能力探测摘要（重新进入设置页时一目了然）。
+  String _cachedProbeSummary(CapabilityCache caps) {
+    final lines = <String>[
+      if (caps.text != null)
+        caps.text!
+            ? '● 接口连通：正常${caps.textDetail == null ? '' : ' — ${caps.textDetail}'}'
+            : '○ 接口连通：失败${caps.textDetail == null ? '' : ' — ${caps.textDetail}'}',
+      switch (caps.visionStatus) {
+        CapabilityStatus.ok => '● 图像分析：支持 — ${caps.visionDetail}',
+        CapabilityStatus.unsupported => '○ 图像分析：不支持 — ${caps.visionDetail}',
+        CapabilityStatus.unknown => '- 图像分析：未明确响应 — ${caps.visionDetail}',
+        _ => caps.vision
+            ? '● 图像分析：支持 — ${caps.visionDetail}'
+            : '○ 图像分析：不支持 — ${caps.visionDetail}',
+      },
+      if (caps.structuredOutput != null)
+        switch (caps.structuredOutput!) {
+          StructuredOutputMode.jsonSchema =>
+            '● 结构化输出：${caps.structuredOutputDetail ?? '严格 JSON Schema'}',
+          StructuredOutputMode.jsonObject =>
+            '● 结构化输出：${caps.structuredOutputDetail ?? 'JSON 模式'}',
+          StructuredOutputMode.none =>
+            '○ 结构化输出：${caps.structuredOutputDetail ?? '仅提示词约束'}',
+        },
+    ];
+    return lines.join('\n');
   }
 }

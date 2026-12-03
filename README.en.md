@@ -44,7 +44,7 @@ Snap a photo or speak a note, and Findr organizes the rest—sorting categories,
 
 1. Download the latest `app-release.apk` from [GitHub Releases](https://github.com/mos1128/findR/releases) or [Gitee Releases](https://gitee.com/ms6/findR/releases).
 2. Install the APK on your device (enable *Install unknown apps* if prompted).
-3. Open Findr, go to *Settings -> Primary Model (LLM)*, pick a preset or enter your protocol/base URL/model name and API key, then tap *Probe* to verify connectivity.
+3. Open Findr, go to *Settings -> Primary Model (LLM)*, pick a preset or enter your protocol/base URL/model name and API key, then tap *Probe & Save* to verify connectivity, vision, and structured output capabilities before saving.
 4. (Optional) For voice input and voice search, go to *Settings -> Speech Recognition (ASR)*, select *On-device*, and download the SenseVoice offline model (~228 MB, runs locally without an API key), or configure a cloud ASR endpoint.
 
 ### Build from Source

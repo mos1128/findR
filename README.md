@@ -44,7 +44,7 @@ Findr 是一款帮你记**东西放哪了**、**临时待办**和**复杂操作�
 
 1. 前往 [GitHub Releases](https://github.com/mos1128/findR/releases) 或 [Gitee 发行版](https://gitee.com/ms6/findR/releases) 下载最新 `app-release.apk`。
 2. 传输到手机并安装（首次需允许「安装未知应用」）。
-3. 打开 App，进入「设置 → 主模型 (LLM)」，选择常用预设或手动填写协议、地址与模型名，填入 API Key 并点击「探测」确认可用。
+3. 打开 App，进入「设置 → 主模型 (LLM)」，选择常用预设或手动填写协议、地址与模型名，填入 API Key 并点击「检测并保存」，自动探测连通性、图像分析与结构化输出能力后落库。
 4. （可选）如需语音录入或语音检索，进入「设置 → 语音识别 (ASR)」，选择「本机」并下载 SenseVoice 离线模型（约 228 MB，下载后本地离线转写、无需 API Key），也可配置云端 ASR 接口。
 
 ### 从源码构建
