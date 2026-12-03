@@ -24,7 +24,7 @@ import '../ui/kit.dart';
 import '../ui/media_view.dart';
 import 'settings/categories_screen.dart';
 
-enum _BusyTask { reorganize, reanalyze, regenerateDesc, retry, chat }
+enum _BusyTask { reorganize, reanalyze, retry, chat }
 
 class CardDetailScreen extends ConsumerStatefulWidget {
   const CardDetailScreen({
@@ -61,8 +61,17 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
 
   bool _editorsReady = false;
   bool _dirtyText = false;
-  bool _staleCleanupScheduled = false;
   _ActionResult? _actionResult;
+
+  /// 「卡片信息」页有未确认的手动修改时为 true，控制右上角 ✓ 按钮显隐。
+  bool _hasPendingEdits = false;
+
+  /// 点击右上角 ✓ 保存后，在卡片信息页底部短暂展示「重新整理」操作条。
+  bool _showSyncBanner = false;
+  Timer? _bannerTimer;
+
+  /// 正在发送中的用户消息（模型返回前立即上屏展示，避免等待期看不到自己刚发的话）。
+  String? _pendingUserMessage;
 
   /// 本次编辑会话合并后的系统提示行 id（发一次对话或 AI 操作后重置，避免连续改字段刷屏）。
   String? _sessionSystemMsgId;
@@ -109,6 +118,7 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
   @override
   void dispose() {
     _saveTimer?.cancel();
+    _bannerTimer?.cancel();
     _tabs.removeListener(_onTabChanged);
     _tabs.dispose();
     _chatScroll.dispose();
@@ -157,26 +167,18 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
     _desc.text = card.desc ?? '';
     _entity.text = card.entity ?? '';
     _tags.text = (card.tags ?? const <String>[]).join('、');
+  }
 
-    // 清理历史遗留：对已经激活的正常卡片，若还残留旧的 lastError 或 retryCount，落库清除它。
-    // ⚠️ 不能直接在 build() 里写库；等这一帧画完再写。
-    if (card.status == CardStatus.active &&
-        !card.needsOrganize &&
-        (card.lastError != null || card.retryCount > 0) &&
-        !_staleCleanupScheduled) {
-      _staleCleanupScheduled = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final rt = ref.read(runtimeProvider).value;
-        if (rt == null) return;
-        updateCardFields(
-          rt.driver,
-          widget.cardId,
-          const CardPatch(lastError: null),
-          DateTime.now(),
-        );
-      });
+  String? _formatEditSummary(Map<String, String> edits) {
+    if (edits.isEmpty) return null;
+    final entries = edits.entries.toList();
+    if (entries.length == 1) {
+      final e = entries.single;
+      return e.value.isEmpty ? e.key : '${e.key}（${e.value}）';
     }
+    return entries
+        .map((e) => e.value.isEmpty ? e.key : '${e.key}（${e.value}）')
+        .join('、');
   }
 
   /// 把手动修改记入对话流系统提示（同一次编辑会话内合并更新，不主动调 AI）。
@@ -189,9 +191,7 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
       final e = entries.single;
       message = e.value.isEmpty ? '手动修改了${e.key}' : '手动修改了${e.key}：${e.value}';
     } else {
-      final joined = entries
-          .map((e) => e.value.isEmpty ? e.key : '${e.key}（${e.value}）')
-          .join('、');
+      final joined = _formatEditSummary(_sessionEdits)!;
       message = '手动修改了：$joined';
     }
     if (_sessionSystemMsgId == null) {
@@ -213,6 +213,33 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
     _sessionEdits.clear();
   }
 
+  void _confirmManualEdits() {
+    _flushEditors();
+    FocusScope.of(context).unfocus();
+    _bannerTimer?.cancel();
+    setState(() {
+      _hasPendingEdits = false;
+      _showSyncBanner = true;
+    });
+    _bannerTimer = Timer(const Duration(seconds: 8), () {
+      if (mounted) setState(() => _showSyncBanner = false);
+    });
+  }
+
+  Future<void> _triggerAiSyncFromEdits() async {
+    _bannerTimer?.cancel();
+    final summary = _formatEditSummary(_sessionEdits);
+    final prompt = summary != null
+        ? '我刚在卡片信息里修改了：$summary，请按最新内容重新整理这张卡片。'
+        : '我刚修改了卡片信息，请按最新内容重新整理这张卡片。';
+    setState(() {
+      _showSyncBanner = false;
+      _hasPendingEdits = false;
+    });
+    _tabs.animateTo(1);
+    await _sendChat(overrideText: prompt);
+  }
+
   void _patch(CardPatch patch, {Map<String, String>? manualLog}) {
     final rt = ref.read(runtimeProvider).value;
     if (rt == null) return;
@@ -222,7 +249,12 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
       _recordManualEdits(rt.driver, manualLog, now);
     }
     _markChanged();
-    setState(() => _tick++);
+    _bannerTimer?.cancel();
+    setState(() {
+      _hasPendingEdits = true;
+      _showSyncBanner = false;
+      _tick++;
+    });
   }
 
   /// 打字期间只排一次延迟保存，不逐键写库。
@@ -230,6 +262,13 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
     if (!_editorsReady) return;
     _dirtyText = true;
     _markChanged();
+    if (!_hasPendingEdits || _showSyncBanner) {
+      _bannerTimer?.cancel();
+      setState(() {
+        _hasPendingEdits = true;
+        _showSyncBanner = false;
+      });
+    }
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 400), _flushEditors);
   }
@@ -313,7 +352,12 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
     // 先把用户刚改的文本落库：下面的 core 调用读的是库里的那份
     _flushEditors();
     _resetEditSession();
-    setState(() => _busyTask = task);
+    _bannerTimer?.cancel();
+    setState(() {
+      _busyTask = task;
+      _hasPendingEdits = false;
+      _showSyncBanner = false;
+    });
     try {
       final rt = ref.read(runtimeProvider).value;
       if (rt == null) return;
@@ -330,29 +374,6 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
         final msg = '$label 失败，稍后可以再试一次。';
         setState(() => _actionResult = _ActionResult(message: msg, isError: true));
         _toast(msg, isError: true);
-      } else if (res is RegenerateDescResult) {
-        if (!res.ok) {
-          final msg = '$label 失败：${res.error ?? "未知错误"}';
-          setState(() => _actionResult = _ActionResult(message: msg, isError: true));
-          _toast(msg, isError: true);
-        } else {
-          final usageStr = (res.usage != null && res.usage!.total > 0)
-              ? ' · 消耗 ${res.usage!.total} tokens'
-              : '';
-          final msg = '$label 完成$usageStr';
-          if (res.card?.desc != null) {
-            _desc.text = res.card!.desc!;
-            _dirtyText = false;
-          }
-          setState(
-            () => _actionResult = _ActionResult(
-              message: msg,
-              isError: false,
-              tokens: res.usage?.total,
-            ),
-          );
-          _toast(msg, isError: false);
-        }
       } else if (res is AdvanceResult) {
         if (res.outcome == AdvanceOutcome.activated) {
           final msg = '$label 完成';
@@ -379,14 +400,20 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
   }
 
   /// 在「补充对话」Tab 发送一条消息，让 AI 结合历史与当前卡片字段更新卡片。
-  Future<void> _sendChat() async {
+  Future<void> _sendChat({String? overrideText}) async {
     if (!mounted || _busy) return;
-    final text = _chatInput.text.trim();
+    final text = (overrideText ?? _chatInput.text).trim();
     if (text.isEmpty) return;
     _flushEditors();
     _resetEditSession();
-    _chatInput.clear();
-    setState(() => _busyTask = _BusyTask.chat);
+    _bannerTimer?.cancel();
+    if (overrideText == null) _chatInput.clear();
+    setState(() {
+      _busyTask = _BusyTask.chat;
+      _pendingUserMessage = text;
+      _hasPendingEdits = false;
+      _showSyncBanner = false;
+    });
     _scrollChatToBottom();
     try {
       final rt = ref.read(runtimeProvider).value;
@@ -407,7 +434,10 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
       _toast('补充失败：${plainError(e)}', isError: true);
     } finally {
       if (mounted) {
-        setState(() => _busyTask = null);
+        setState(() {
+          _busyTask = null;
+          _pendingUserMessage = null;
+        });
         _scrollChatToBottom();
       }
     }
@@ -556,20 +586,22 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
       } catch (_) {}
     }
 
-    // 任何形式的离开（返回键 / 「完成」/ 系统手势）都先把文本框落库。
+    // 任何形式的离开（返回键 / 系统手势）都先把文本框落库。
     return PopScope(
       onPopInvokedWithResult: (didPop, _) => _flushEditors(),
       child: Scaffold(
         appBar: FindrTopBar(
           title: cardTitleOf(card),
-          actions: <Widget>[
-            IconButton(
-              onPressed: () => Navigator.of(context).maybePop(),
-              icon: const Icon(Icons.check_rounded, size: 22),
-              color: c.record,
-              tooltip: '完成',
-            ),
-          ],
+          actions: _hasPendingEdits
+              ? <Widget>[
+                  IconButton(
+                    onPressed: _busy ? null : _confirmManualEdits,
+                    icon: const Icon(Icons.check_rounded, size: 22),
+                    color: c.record,
+                    tooltip: '保存修改',
+                  ),
+                ]
+              : null,
         ),
         body: Column(
           children: <Widget>[
@@ -612,7 +644,7 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
                                   shape: BoxShape.circle,
                                 ),
                               ),
-                            ] else if (messages.isNotEmpty) ...<Widget>[
+                            ] else if (messages.length > 2) ...<Widget>[
                               const SizedBox(width: 5),
                               Text(
                                 '${messages.length}',
@@ -693,14 +725,17 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
     required bool showProcessingPanel,
     required bool hasAsk,
   }) {
-    return ScreenBody.column(
-      padding: const EdgeInsets.fromLTRB(
-        Spacing.four,
-        Spacing.four,
-        Spacing.four,
-        Spacing.six,
-      ),
+    return Column(
       children: <Widget>[
+        Expanded(
+          child: ScreenBody.column(
+            padding: const EdgeInsets.fromLTRB(
+              Spacing.four,
+              Spacing.four,
+              Spacing.four,
+              Spacing.six,
+            ),
+            children: <Widget>[
         // ── 待追问跳转提示条 ─────────────────────────────────
         if (hasAsk)
           Material(
@@ -834,22 +869,6 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
                     variant: FindrButtonVariant.secondary,
                     loading: _busyTask == _BusyTask.reanalyze,
                     onPressed: _busy ? null : () => _confirmReanalyze(card),
-                  ),
-                ],
-                if (!card.needsOrganize && card.status == CardStatus.active) ...<Widget>[
-                  if (card.needsOrganize || canReanalyze(card, ctx))
-                    const SizedBox(height: Spacing.two),
-                  FindrButton(
-                    title: '重新生成卡片描述',
-                    variant: FindrButtonVariant.secondary,
-                    loading: _busyTask == _BusyTask.regenerateDesc,
-                    onPressed: _busy
-                        ? null
-                        : () => _run(
-                              _BusyTask.regenerateDesc,
-                              (d) => regenerateDesc(d, card.id),
-                              '重新生成描述',
-                            ),
                   ),
                 ],
                 if (card.status == CardStatus.pending ||
@@ -1238,23 +1257,6 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
                   const SizedBox(height: Spacing.one),
                 ],
               ],
-              if (!showProcessingPanel &&
-                  card.status == CardStatus.active &&
-                  !card.needsOrganize) ...<Widget>[
-                const SizedBox(height: Spacing.four),
-                FindrButton(
-                  title: '根据修改重新生成卡片描述',
-                  variant: FindrButtonVariant.secondary,
-                  loading: _busyTask == _BusyTask.regenerateDesc,
-                  onPressed: _busy
-                      ? null
-                      : () => _run(
-                            _BusyTask.regenerateDesc,
-                            (d) => regenerateDesc(d, card.id),
-                            '重新生成描述',
-                          ),
-                ),
-              ],
             ],
           ),
         ),
@@ -1328,6 +1330,67 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
           ),
         ),
       ],
+          ),
+        ),
+        if (_showSyncBanner)
+          Container(
+            decoration: BoxDecoration(
+              color: c.surface,
+              border: Border(top: BorderSide(color: c.border)),
+            ),
+            child: SafeArea(
+              top: false,
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: maxContentWidth),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Spacing.four,
+                      vertical: Spacing.two,
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.check_circle_outline_rounded,
+                          size: 18,
+                          color: c.record,
+                        ),
+                        const SizedBox(width: Spacing.two),
+                        Expanded(
+                          child: Text(
+                            '已保存修改，可按新内容重新整理',
+                            style: TextStyle(fontSize: 13, color: c.text),
+                          ),
+                        ),
+                        const SizedBox(width: Spacing.two),
+                        FindrButton(
+                          title: '重新整理',
+                          compact: true,
+                          expand: false,
+                          onPressed: _busy
+                              ? null
+                              : () => unawaited(_triggerAiSyncFromEdits()),
+                        ),
+                        const SizedBox(width: Spacing.one),
+                        IconButton(
+                          onPressed: () {
+                            _bannerTimer?.cancel();
+                            setState(() => _showSyncBanner = false);
+                          },
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                          color: c.textMuted,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                          tooltip: '关闭',
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 
@@ -1338,34 +1401,26 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
     required List<CardMessage> messages,
     required bool hasAsk,
   }) {
-    // 兼容旧版本升上来的卡片：若 card.ask 非空且末尾尚无对应的助手气泡，展示一条待答气泡
-    final displayMessages = <CardMessage>[...messages];
-    if (hasAsk) {
-      final askText = card.ask!.trim();
-      var alreadyShown = false;
-      for (var i = displayMessages.length - 1; i >= 0; i--) {
-        if (displayMessages[i].role == CardMessageRole.system) continue;
-        if (displayMessages[i].role == CardMessageRole.assistant &&
-            displayMessages[i].content.contains(askText)) {
-          alreadyShown = true;
-        }
-        break;
-      }
-      if (!alreadyShown) {
+    final displayMessages = List<CardMessage>.of(messages);
+
+    final isThinking = _busyTask == _BusyTask.chat;
+    if (isThinking && _pendingUserMessage != null) {
+      final lastIsSameUser =
+          displayMessages.isNotEmpty &&
+          displayMessages.last.role == CardMessageRole.user &&
+          displayMessages.last.content == _pendingUserMessage;
+      if (!lastIsSameUser) {
         displayMessages.add(
           CardMessage(
-            id: '_pending_ask',
+            id: '_sending_user',
             cardId: card.id,
-            role: CardMessageRole.assistant,
-            content: askText,
-            createdAt: card.updatedAt,
+            role: CardMessageRole.user,
+            content: _pendingUserMessage!,
+            createdAt: isoUtc(DateTime.now()),
           ),
         );
       }
     }
-
-    final isThinking = _busyTask == _BusyTask.chat;
-    final hasTranscript = card.transcript != null && card.transcript!.trim().isNotEmpty;
 
     return Center(
       child: ConstrainedBox(
@@ -1373,32 +1428,36 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
         child: Column(
           children: <Widget>[
             Expanded(
-              child: displayMessages.isEmpty && !isThinking
-                  ? _buildEmptyChat(c, card, hasTranscript)
-                  : ListView(
-                      controller: _chatScroll,
-                      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                      padding: const EdgeInsets.fromLTRB(
-                        Spacing.four,
-                        Spacing.four,
-                        Spacing.four,
-                        Spacing.four,
+              child: ListView(
+                controller: _chatScroll,
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.fromLTRB(
+                  Spacing.four,
+                  Spacing.four,
+                  Spacing.four,
+                  Spacing.four,
+                ),
+                children: <Widget>[
+                  if (displayMessages.isEmpty && !isThinking)
+                    Padding(
+                      padding: const EdgeInsets.only(top: Spacing.six),
+                      child: Center(
+                        child: Text(
+                          '还没有对话记录，在下方输入补充内容',
+                          style: TextStyle(fontSize: 13, color: c.textMuted),
+                        ),
                       ),
-                      children: <Widget>[
-                        if (hasTranscript) ...<Widget>[
-                          _OriginRecordBox(text: card.transcript!.trim()),
-                          const SizedBox(height: Spacing.four),
-                        ],
-                        for (final msg in displayMessages) ...<Widget>[
-                          _ChatMessageTile(
-                            message: msg,
-                            onInspectCard: () => _tabs.animateTo(0),
-                          ),
-                          const SizedBox(height: Spacing.three),
-                        ],
-                        if (isThinking) const _ThinkingBubble(),
-                      ],
                     ),
+                  for (final msg in displayMessages) ...<Widget>[
+                    _ChatMessageTile(
+                      message: msg,
+                      onInspectCard: () => _tabs.animateTo(0),
+                    ),
+                    const SizedBox(height: Spacing.three),
+                  ],
+                  if (isThinking) const _ThinkingBubble(),
+                ],
+              ),
             ),
             // ── 底部固定输入栏 ─────────────────────────────
             Container(
@@ -1462,39 +1521,6 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
           ],
         ),
       ),
-    );
-  }
-
-  Widget _buildEmptyChat(FindrColors c, MemoryCard card, bool hasTranscript) {
-    return ListView(
-      padding: const EdgeInsets.all(Spacing.four),
-      children: <Widget>[
-        if (hasTranscript) ...<Widget>[
-          _OriginRecordBox(text: card.transcript!.trim()),
-          const SizedBox(height: Spacing.six),
-        ] else
-          const SizedBox(height: Spacing.six),
-        Column(
-          children: <Widget>[
-            Icon(Icons.chat_bubble_outline_rounded, size: 32, color: c.textMuted),
-            const SizedBox(height: Spacing.three),
-            Text(
-              '还没有补充对话',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: c.textSecondary,
-              ),
-            ),
-            const SizedBox(height: Spacing.two),
-            Text(
-              '在下方补充位置、细节或变动，AI 会自动更新卡片信息',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13, height: 1.45, color: c.textMuted),
-            ),
-          ],
-        ),
-      ],
     );
   }
 
@@ -1600,45 +1626,6 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen>
   }
 }
 
-class _OriginRecordBox extends StatelessWidget {
-  const _OriginRecordBox({required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = FindrColors.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: Spacing.three,
-        vertical: Spacing.two,
-      ),
-      decoration: BoxDecoration(
-        color: c.surfaceAlt,
-        borderRadius: BorderRadius.circular(Radii.md),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            '原始记录',
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: c.textMuted,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            text,
-            style: TextStyle(fontSize: 13.5, height: 1.45, color: c.textSecondary),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _ChatMessageTile extends StatelessWidget {
   const _ChatMessageTile({
     required this.message,
@@ -1700,6 +1687,10 @@ class _ChatMessageTile extends StatelessWidget {
         );
       case CardMessageRole.assistant:
         final summary = message.summary;
+        final reasoning = message.reasoning;
+        final usage = message.usage;
+        final hasUsage = usage != null &&
+            (usage.inputTokens != null || usage.outputTokens != null);
         return Align(
           alignment: Alignment.centerLeft,
           child: ConstrainedBox(
@@ -1723,6 +1714,10 @@ class _ChatMessageTile extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
+                  if (reasoning != null && reasoning.trim().isNotEmpty) ...<Widget>[
+                    _ReasoningAccordion(reasoning: reasoning.trim()),
+                    const SizedBox(height: Spacing.two),
+                  ],
                   Text(
                     message.content,
                     style: TextStyle(fontSize: 14, height: 1.45, color: c.text),
@@ -1770,12 +1765,125 @@ class _ChatMessageTile extends StatelessWidget {
                       ),
                     ),
                   ],
+                  if (hasUsage) ...<Widget>[
+                    const SizedBox(height: Spacing.two),
+                    _UsageFooter(usage: usage),
+                  ],
                 ],
               ),
             ),
           ),
         );
     }
+  }
+}
+
+/// 助手气泡底部的 token 与缓存命中率小字（仅在有统计数据时展示）。
+class _UsageFooter extends StatelessWidget {
+  const _UsageFooter({required this.usage});
+
+  final ChatUsage usage;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = FindrColors.of(context);
+    final hitRate = usage.cacheHitRate;
+    final style = TextStyle(
+      fontSize: 11,
+      height: 1.2,
+      color: c.textMuted,
+      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+    );
+
+    Widget metric(IconData icon, String label) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Icon(icon, size: 12, color: c.textMuted),
+        const SizedBox(width: 2),
+        Text(label, style: style),
+      ],
+    );
+
+    return Wrap(
+      spacing: 10,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        if (usage.inputTokens != null)
+          metric(Icons.arrow_upward_rounded, '${usage.inputTokens}'),
+        if (usage.outputTokens != null)
+          metric(Icons.arrow_downward_rounded, '${usage.outputTokens}'),
+        if (hitRate != null)
+          metric(Icons.bolt_rounded, '${(hitRate * 100).round()}%'),
+      ],
+    );
+  }
+}
+
+/// 助手气泡顶部的思考过程折叠块（默认收起，点一下才展开）。
+class _ReasoningAccordion extends StatefulWidget {
+  const _ReasoningAccordion({required this.reasoning});
+
+  final String reasoning;
+
+  @override
+  State<_ReasoningAccordion> createState() => _ReasoningAccordionState();
+}
+
+class _ReasoningAccordionState extends State<_ReasoningAccordion> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = FindrColors.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        GestureDetector(
+          onTap: () => setState(() => _open = !_open),
+          behavior: HitTestBehavior.opaque,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(Icons.psychology_outlined, size: 14, color: c.textMuted),
+              const SizedBox(width: 4),
+              Text(
+                '思考过程',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: c.textMuted,
+                ),
+              ),
+              Icon(
+                _open ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+                size: 16,
+                color: c.textMuted,
+              ),
+            ],
+          ),
+        ),
+        if (_open) ...<Widget>[
+          const SizedBox(height: Spacing.one),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(Spacing.two),
+            decoration: BoxDecoration(
+              color: c.surfaceAlt,
+              borderRadius: BorderRadius.circular(Radii.sm),
+            ),
+            child: Text(
+              widget.reasoning,
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.5,
+                color: c.textSecondary,
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
   }
 }
 
@@ -1930,10 +2038,8 @@ class _ActionResult {
   const _ActionResult({
     required this.message,
     required this.isError,
-    this.tokens,
   });
 
   final String message;
   final bool isError;
-  final int? tokens;
 }

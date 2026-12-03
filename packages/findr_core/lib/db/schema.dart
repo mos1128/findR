@@ -272,6 +272,12 @@ const List<String> v5Statements = <String>[
   r'''CREATE INDEX IF NOT EXISTS idx_card_messages_card ON card_messages(card_id, created_at ASC)''',
 ];
 
+/// v6：保存思考型模型在补充对话/初次整理中的思考过程与单轮 token 用量（折叠查看，不喂回下一轮）。
+const List<String> v6Statements = <String>[
+  'ALTER TABLE card_messages ADD COLUMN reasoning TEXT',
+  'ALTER TABLE card_messages ADD COLUMN usage TEXT',
+];
+
 /// 预设分类，只在首次建库时写入，避免删掉的预设分类重启复活。
 ///
 /// 分类不绑定结构类型 —— 三个预设与「东西 / 待办 / 流程」这三类日常记忆对应，

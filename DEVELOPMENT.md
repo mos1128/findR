@@ -16,7 +16,7 @@
 └─ packages/findr_core/  # 核心逻辑（零 Flutter 依赖）
    ├─ db/           # SQLite + FTS5 trigram
    ├─ search/       # 三级检索（L1 本地/L2 答案/L3 裁决）
-   ├─ providers/    # 模型适配（Anthropic/OpenAI 兼容）
+   ├─ providers/    # 模型适配（Anthropic / OpenAI Chat / OpenAI Responses）
    ├─ prompts/      # P1 理解/P2 查询/P3 答案/P4 裁决
    ├─ pipeline/     # 录入流水线
    └─ backup/       # .findrpack 格式
@@ -32,7 +32,7 @@ cd packages/findr_core && dart test          # 只测 core（快）
 bash release.sh                              # 发版
 ```
 
-**基线不许破**：core 339 条 + app 181 条，静态分析干净。
+**基线不许破**：core 344 条 + app 185 条，静态分析干净。
 
 ## 关键约束
 
@@ -109,7 +109,7 @@ bash release.sh
 # → 等 CI 出包（十几分钟）→ 本机建 Gitee 发行版 → 传附件 → 按字节数校验 → 清旧版
 ```
 
-**CI 自动**（`.github/workflows/flutter.yml`）：跑测试（core 339 条 + app 181 条，约 2.5 分钟）→ 构建 APK → 发 GitHub 发布 → 镜像代码到 Gitee。**Gitee 的发行版 CI 不碰。**
+**CI 自动**（`.github/workflows/flutter.yml`）：跑测试（core 344 条 + app 185 条，约 2.5 分钟）→ 构建 APK → 发 GitHub 发布 → 镜像代码到 Gitee。**Gitee 的发行版 CI 不碰。**
 
 **CI 跑在什么环境上**：GitHub 托管的 `ubuntu-24.04` runner。每次都是**全新虚拟机、跑完即销毁** —— 什么都不会留到下一次（不用 Actions 缓存，理由见下）。镜像由 GitHub **每周重建**，`ubuntu-24.04` 这个标签一直指向最新一版，所以它预装的版本会慢慢往前漂（换 Ubuntu 大版本才会新增 `ubuntu-26.04` 这类标签，不会悄悄升级）。
 
@@ -197,7 +197,7 @@ bash scripts/gitee-attach.sh vX.Y.Z
 
 **versionCode 自动推算**：`1.0.0` → 10000、`1.0.1` → 10001（`主×10000+次×100+修`）。
 
-## 真机验收（16 条）
+## 真机验收（18 条）
 
 0. 自检两组全绿
 1. 配置主 LLM → 探测通过

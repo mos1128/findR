@@ -59,7 +59,7 @@ void main() {
     final client = MockClient((req) async {
       calls.add(req.url.toString());
       if (req.url.toString() == _gitee) {
-        return _json(_release(tag: 'v0.2.0+1', notes: '改了两处'));
+        return _json(_release(tag: 'v0.2.0', notes: '改了两处'));
       }
       return _json(_release(tag: 'v9.9.9'));
     });
@@ -80,7 +80,7 @@ void main() {
       final client = MockClient((req) async {
         calls.add(req.url.toString());
         if (req.url.toString() == _gitee) return broken();
-        return _json(_release(tag: 'v0.2.0+1'));
+        return _json(_release(tag: 'v0.2.0'));
       });
       final res = await _run(client);
       expect(res, isA<UpdateAvailable>(), reason: 'Gitee 坏了就该落到 GitHub');
@@ -92,7 +92,7 @@ void main() {
     final calls = <String>[];
     final client = MockClient((req) async {
       calls.add(req.url.toString());
-      return _json(_release(tag: 'v0.1.0+1'));
+      return _json(_release(tag: 'v0.1.0'));
     });
 
     final res = await _run(client);
@@ -115,7 +115,7 @@ void main() {
   });
 
   test('中文发布说明不乱码（响应头不带 charset，按字节解 UTF-8）', () async {
-    final client = MockClient((_) async => _json(_release(tag: 'v0.2.0+1', notes: '改了两个地方，试试看 🎒')));
+    final client = MockClient((_) async => _json(_release(tag: 'v0.2.0', notes: '改了两个地方，试试看 🎒')));
     final res = await _run(client);
     expect((res as UpdateAvailable).info.notes, '改了两个地方，试试看 🎒');
   });
@@ -124,21 +124,21 @@ void main() {
     String? ua;
     final client = MockClient((req) async {
       ua = req.headers['User-Agent'] ?? req.headers['user-agent'];
-      return _json(_release(tag: 'v0.2.0+1'));
+      return _json(_release(tag: 'v0.2.0'));
     });
     await _run(client);
     expect(ua, 'findr-app');
   });
 
-  test('下载渠道：优先用发布里挂的附件地址，缺了就按 tag 拼（tag 里的 + 要编码）', () {
+  test('下载渠道：优先用发布里挂的附件地址，缺了就按 tag 拼', () {
     final withAssets = parseReleaseInfo(
       _release(
-        tag: 'v0.2.0+1',
+        tag: 'v0.2.0',
         assets: <Map<String, String>>[
           <String, String>{
             'name': 'app-release.apk',
             'browser_download_url':
-                'https://gitee.com/ms6/findR/releases/download/v0.2.0+1/app-release.apk',
+                'https://gitee.com/ms6/findR/releases/download/v0.2.0/app-release.apk',
           },
         ],
       ),
@@ -146,22 +146,22 @@ void main() {
     final channels = downloadChannels(withAssets, accelPrefix: kUpdateAccelPrefixDefault);
     expect(channels.map((c) => c.name), <String>['Gitee', 'GitHub']);
     expect(channels[0].url, contains('gitee.com'), reason: 'Gitee 在前');
-    expect(channels[0].url, endsWith('/v0.2.0+1/app-release.apk'), reason: '用附件给的地址');
+    expect(channels[0].url, endsWith('/v0.2.0/app-release.apk'), reason: '用附件给的地址');
     expect(channels[1].url, startsWith(kUpdateAccelPrefixDefault), reason: 'GitHub 先走加速镜像');
-    expect(channels[1].url, endsWith('https://github.com/mos1128/findR/releases/download/v0.2.0%2B1/app-release.apk'));
+    expect(channels[1].url, endsWith('https://github.com/mos1128/findR/releases/download/v0.2.0/app-release.apk'));
     expect(channels[1].fallbackUrls, hasLength(1), reason: '镜像失败自动回原站');
 
-    final noAssets = parseReleaseInfo(_release(tag: 'v0.2.0+1'))!;
+    final noAssets = parseReleaseInfo(_release(tag: 'v0.2.0'))!;
     final built = downloadChannels(noAssets, accelPrefix: kUpdateAccelPrefixDefault);
-    expect(built[0].url, 'https://gitee.com/ms6/findR/releases/download/v0.2.0%2B1/app-release.apk');
+    expect(built[0].url, 'https://gitee.com/ms6/findR/releases/download/v0.2.0/app-release.apk');
     expect(built[1].url,
-        '${kUpdateAccelPrefixDefault}https://github.com/mos1128/findR/releases/download/v0.2.0%2B1/app-release.apk');
+        '${kUpdateAccelPrefixDefault}https://github.com/mos1128/findR/releases/download/v0.2.0/app-release.apk');
     expect(built[1].fallbackUrls.single,
-        'https://github.com/mos1128/findR/releases/download/v0.2.0%2B1/app-release.apk');
+        'https://github.com/mos1128/findR/releases/download/v0.2.0/app-release.apk');
 
     // 加速关闭（不传前缀）时直接走原站，也不该有回退地址
     final plain = downloadChannels(noAssets);
-    expect(plain[1].url, 'https://github.com/mos1128/findR/releases/download/v0.2.0%2B1/app-release.apk');
+    expect(plain[1].url, 'https://github.com/mos1128/findR/releases/download/v0.2.0/app-release.apk');
     expect(plain[1].fallbackUrls, isEmpty);
   });
 

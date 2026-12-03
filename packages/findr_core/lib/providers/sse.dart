@@ -15,13 +15,15 @@ import 'dart:convert';
 /// 从一条 SSE 事件的 JSON 载荷里取出这段文本（取不到就返回空串）。
 typedef SseDeltaExtractor = String Function(Map<String, Object?> event);
 
-/// 边读边拼：把 `data:` 行里的增量文本累加成一个完整字符串。
-///
-/// 刻意不做的事：**不解析 `event:` / `id:` / `retry:` 字段**（我们只关心 `data:`），
-/// 也不把「非 JSON 的行」当错误 —— 注释行与心跳是网关的正常行为，
-/// 所以 `jsonDecode` 失败就 `continue`，一次都不往外抛。
-Future<String> readSseText(Stream<List<int>> body, SseDeltaExtractor extract) async {
-  final out = StringBuffer();
+/// 边读边拼：同时收集正文、思考过程增量，并把每条解析出的 JSON 事件回调给调用方（用于抽取 usage 等）。
+Future<({String text, String? reasoning})> readSseResult(
+  Stream<List<int>> body,
+  SseDeltaExtractor extractText, {
+  SseDeltaExtractor? extractReasoning,
+  void Function(Map<String, Object?> event)? onEvent,
+}) async {
+  final textOut = StringBuffer();
+  final reasoningOut = StringBuffer();
   var buffer = '';
 
   await for (final chunk in body.transform(const Utf8Decoder(allowMalformed: true))) {
@@ -35,14 +37,24 @@ Future<String> readSseText(Stream<List<int>> body, SseDeltaExtractor extract) as
       final payload = trimmed.substring(5).trim();
       if (payload.isEmpty || payload == '[DONE]') continue;
       try {
-        out.write(extract(jsonDecode(payload) as Map<String, Object?>));
+        final decoded = jsonDecode(payload) as Map<String, Object?>;
+        textOut.write(extractText(decoded));
+        if (extractReasoning != null) {
+          reasoningOut.write(extractReasoning(decoded));
+        }
+        onEvent?.call(decoded);
       } catch (_) {
         // 跳过非 JSON 的事件行（注释、心跳等）
       }
     }
   }
-  return out.toString();
+  final reasoningStr = reasoningOut.toString();
+  return (text: textOut.toString(), reasoning: reasoningStr.isEmpty ? null : reasoningStr);
 }
+
+/// 边读边拼：把 `data:` 行里的增量文本累加成一个完整字符串。
+Future<String> readSseText(Stream<List<int>> body, SseDeltaExtractor extract) async =>
+    (await readSseResult(body, extract)).text;
 
 /// Anthropic Messages：`content_block_delta` + `delta.text_delta`。
 String anthropicDelta(Map<String, Object?> event) {
@@ -52,6 +64,16 @@ String anthropicDelta(Map<String, Object?> event) {
   if (delta['type'] != 'text_delta') return '';
   final text = delta['text'];
   return text is String ? text : '';
+}
+
+/// Anthropic Messages 思考流：`content_block_delta` + `delta.thinking_delta`。
+String anthropicThinkingDelta(Map<String, Object?> event) {
+  if (event['type'] != 'content_block_delta') return '';
+  final delta = event['delta'];
+  if (delta is! Map) return '';
+  if (delta['type'] != 'thinking_delta') return '';
+  final thinking = delta['thinking'];
+  return thinking is String ? thinking : '';
 }
 
 /// OpenAI chat/completions：`choices[0].delta.content`。
@@ -66,15 +88,28 @@ String openaiDelta(Map<String, Object?> event) {
   return content is String ? content : '';
 }
 
-/// OpenAI responses API：`delta` 文本或 `response.output_item.added`。
+/// OpenAI chat/completions 思考流：`choices[0].delta.reasoning_content`。
+String openaiReasoningDelta(Map<String, Object?> event) {
+  final choices = event['choices'];
+  if (choices is! List || choices.isEmpty) return '';
+  final first = choices[0];
+  if (first is! Map) return '';
+  final delta = first['delta'];
+  if (delta is! Map) return '';
+  final reasoning = delta['reasoning_content'];
+  return reasoning is String ? reasoning : '';
+}
+
+/// OpenAI responses API：`response.output_text.delta` 正文增量事件。
 String openaiResponsesDelta(Map<String, Object?> event) {
+  if (event['type'] != 'response.output_text.delta') return '';
   final delta = event['delta'];
-  if (delta is String) return delta;
-  if (delta is Map) {
-    final text = delta['text'];
-    if (text is String) return text;
-  }
-  final text = event['text'];
-  if (text is String) return text;
-  return '';
+  return delta is String ? delta : '';
+}
+
+/// OpenAI responses API：`response.reasoning_summary_text.delta` 思考摘要增量事件。
+String openaiResponsesReasoningDelta(Map<String, Object?> event) {
+  if (event['type'] != 'response.reasoning_summary_text.delta') return '';
+  final delta = event['delta'];
+  return delta is String ? delta : '';
 }

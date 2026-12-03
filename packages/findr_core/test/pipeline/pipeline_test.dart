@@ -705,16 +705,20 @@ void main() {
 
     final msgs = listCardMessages(db, 'c1');
     expect(msgs.map((m) => m.role).toList(), <CardMessageRole>[
+      CardMessageRole.user,
       CardMessageRole.assistant,
       CardMessageRole.user,
       CardMessageRole.assistant,
     ]);
-    expect(msgs[0].content, '布洛芬和感冒药是收在哪个柜子或抽屉里？');
-    expect(msgs[1].content, '衣帽间');
-    expect(msgs[2].summary, contains('位置 → 衣帽间/白色抽屉盒/第二层'));
+    expect(msgs[0].content, '布洛芬和感冒药放在一起');
+    expect(msgs[1].content, '布洛芬和感冒药是收在哪个柜子或抽屉里？');
+    expect(msgs[2].content, '衣帽间');
+    expect(msgs[3].summary, contains('位置 → 衣帽间/白色抽屉盒/第二层'));
 
-    // 关键点：模型确实看到了「感冒药在哪」这条既有事实
+    // 关键点：模型确实看到了「感冒药在哪」这条既有事实，且走的是带 reply 的补充对话 schema
     expect(llm.requests.single.system, contains('感冒药 → 衣帽间/白色抽屉盒/第二层'));
+    expect(llm.requests.single.system, contains('"reply"'));
+    expect(llm.requests.single.system, isNot(contains('不要连续追问')));
   });
 
   test('回答追问时理解失败：答案留在对话记录里，不丢也不重问', () async {
@@ -738,10 +742,43 @@ void main() {
     expect(card.ask, isNull);
     final msgs = listCardMessages(db, 'c1');
     expect(msgs.map((m) => m.role).toList(), <CardMessageRole>[
+      CardMessageRole.user,
       CardMessageRole.assistant,
       CardMessageRole.user,
     ]);
     expect(msgs.last.content, '衣帽间');
+  });
+
+  test('首次录入解析成功（无追问）也会记录一来一回的首轮对话，并优先用自然 reply', () async {
+    final db = makeDb();
+    createDraft(
+      db,
+      const CaptureInput(source: SourceKind.text, text: '护照放在主卧床头柜抽屉里'),
+      id: 'c1',
+    );
+    final llm = FakeLlmAdapter([
+      p1(<String, Object?>{
+        'category': '物品存取',
+        'entity': '护照',
+        'path': <Object?>['主卧', '床头柜'],
+        'path_matched': false,
+        'desc': '护照放在主卧床头柜抽屉里。',
+        'ask': '',
+        'reply': '记好了，护照已归到主卧床头柜。',
+      }),
+    ]);
+
+    final r = await advanceCard(deps(db: db, llm: llm), 'c1');
+    expect(r.outcome, AdvanceOutcome.activated);
+    expect(llm.requests.single.system, contains('"reply"'));
+    final msgs = listCardMessages(db, 'c1');
+    expect(msgs.map((m) => m.role).toList(), <CardMessageRole>[
+      CardMessageRole.user,
+      CardMessageRole.assistant,
+    ]);
+    expect(msgs[0].content, '护照放在主卧床头柜抽屉里');
+    expect(msgs[1].content, '记好了，护照已归到主卧床头柜。');
+    expect(msgs[1].summary, contains('位置 → 主卧/床头柜'));
   });
 
   test('多轮补充对话保留完整问答历史与后续追问', () async {
@@ -785,8 +822,9 @@ void main() {
     expect(getCard(db, 'c1')!.pathNames, '书房/书桌/左侧抽屉');
 
     final msgs = listCardMessages(db, 'c1');
-    expect(msgs.length, 5);
+    expect(msgs.length, 6);
     expect(msgs.map((m) => m.role).toList(), <CardMessageRole>[
+      CardMessageRole.user,
       CardMessageRole.assistant,
       CardMessageRole.user,
       CardMessageRole.assistant,

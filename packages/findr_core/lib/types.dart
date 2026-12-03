@@ -9,6 +9,8 @@
 ///    （「把字段显式置空」在可空形参上表达不出来）。
 library;
 
+import 'providers/types.dart' show ChatUsage;
+
 /// 区分「没传这个参数」与「显式传了 null」。
 ///
 /// 只在同库内使用：调用方永远不需要写出它，[CardPatch] / [MemoryCard.copyWith]
@@ -313,6 +315,8 @@ final class CardMessage {
     required this.role,
     required this.content,
     this.summary,
+    this.reasoning,
+    this.usage,
     required this.createdAt,
   });
 
@@ -323,5 +327,11 @@ final class CardMessage {
 
   /// 该轮对话顺带产出的字段变更摘要（例如「已更新：位置 → 衣帽间/第二层」），无变更时为 null。
   final String? summary;
+
+  /// 思考型模型该轮产出的思考过程（仅用于界面折叠查看，不喂回下一轮提示词）。
+  final String? reasoning;
+
+  /// 该轮模型调用的 token 与缓存用量统计。
+  final ChatUsage? usage;
   final String createdAt;
 }

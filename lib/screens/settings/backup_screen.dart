@@ -149,10 +149,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         picked,
         fullReplace: _lastFullImport,
       );
-      final keys = await _restoreKeys(
-        res.apiKeys,
-        fullReplace: _lastFullImport,
-      );
+      final keys = await _restoreKeys(res.apiKeys);
       if (!mounted) return;
       setState(() {
         _picked = null;
@@ -205,18 +202,11 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
   void _toast(String message) => showFindrToast(context, message);
 
   /// 把本机 Key 同步成备份里的状态：有的覆盖，没有的清空。
-  ///
-  /// [incoming] 为 null 表示老包没有 `apiKeys` 字段：增量导入不动本机 Key；
-  /// 全量导入按“备份没有”处理，清空本机 Key。
-  Future<({int restored, int cleared})?> _restoreKeys(
-    Map<String, String>? incoming, {
-    required bool fullReplace,
-  }) async {
-    final source = incoming ?? (fullReplace ? const <String, String>{} : null);
-    if (source == null) return null;
-
+  Future<({int restored, int cleared})> _restoreKeys(
+    Map<String, String> incoming,
+  ) async {
     // “备份里有哪几把就覆盖哪几把、没有就清空”这条规则在 platform/secure.dart 里有单测押着。
-    final plan = keysToRestore(source);
+    final plan = keysToRestore(incoming);
     final store = ref.read(apiKeyStoreProvider);
     var restored = 0;
     var cleared = 0;

@@ -4,7 +4,6 @@
 /// （`1.0.1` → `v1.0.1`）—— App 只认 tag，不需要额外的文件。
 /// 代价是**每次发版必须让 pubspec 的版本号发生变化**：版本号是三段 `X.Y.Z`，
 /// **每发一版把最后一位加一**，否则 tag 不变 —— 那就没有「新版本」可言了。
-/// tag 里若带了 `+构建号`（老写法）也照样认，见 [parseVersionTag]。
 ///
 /// **解析一律宽容**：Gitee 与 GitHub 两家的接口字段基本对齐（`tag_name` / `body` / `assets`），
 /// 但错误响应（`{"message":"404 Not Found"}`）、HTML、限流提示也会走到这里 ——
@@ -91,31 +90,12 @@ UpdateInfo? parseReleaseInfo(String body) {
 
 /// 从 tag 里取出「版本号 + 构建号」。取不出来返回 `null` —— 那一路的数据就当没有。
 ///
-/// 认三种写法：`v0.2.0`（没有构建号）、`v0.2.0+3`（pubspec 的写法，CI 用的就是这个）、
-/// `v0.2.0-3`（万一以后要换分隔符）。**认不出来的绝不猜**：旧发布用的滚动 tag
-/// （`flutter-dev-latest`）在这里返回 `null`，于是它不会被当成一个合法版本。
+/// 只认标准点分数字版本号（如 `v1.0.39`、`1.0.39`），构建号统一为 0。
+/// 认不出来的 tag（如 `latest`、`v0.1.0-rc1`）返回 `null`，绝不猜。
 (String, int)? parseVersionTag(String tag) {
-  var t = tag.trim().replaceFirst(RegExp(r'^[vV]'), '');
-  if (t.isEmpty) return null;
-
-  var build = 0;
-  final plus = t.indexOf('+');
-  if (plus >= 0) {
-    build = int.tryParse(t.substring(plus + 1).trim()) ?? 0;
-    t = t.substring(0, plus);
-  } else {
-    // `-` 只在后半段是纯数字时才算构建号 —— 别把 `0.1.0-rc1` 读成构建号 1
-    final dash = t.lastIndexOf('-');
-    final tail = dash > 0 ? t.substring(dash + 1).trim() : '';
-    if (dash > 0 && int.tryParse(tail) != null) {
-      build = int.parse(tail);
-      t = t.substring(0, dash);
-    }
-  }
-
-  final version = t.trim();
+  final version = tag.trim().replaceFirst(RegExp(r'^[vV]'), '').trim();
   if (version.isEmpty || !RegExp(r'^\d+(\.\d+)*$').hasMatch(version)) return null;
-  return (version, build);
+  return (version, 0);
 }
 
 /// 发布正文里**只该给 App 看**的那一段。

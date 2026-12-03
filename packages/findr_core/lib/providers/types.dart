@@ -38,6 +38,37 @@ final class ImagePart extends Part {
   final String base64;
 }
 
+/// 协议级结构化输出的档位。
+enum StructuredOutputMode {
+  /// 严格 JSON Schema 受限解码（OpenAI `response_format.json_schema` /
+  /// Responses `text.format.json_schema` / Anthropic `output_config.format.json_schema`）。
+  jsonSchema('json_schema'),
+
+  /// 宽松 JSON 模式（OpenAI Chat / Responses 的 `{"type": "json_object"}`）。
+  jsonObject('json_object'),
+
+  /// 不发协议参数，纯靠提示词约束 + 本地容错解析。
+  none('none');
+
+  const StructuredOutputMode(this.wire);
+  final String wire;
+
+  static StructuredOutputMode? fromWire(Object? value) {
+    for (final mode in values) {
+      if (mode.wire == value) return mode;
+    }
+    return null;
+  }
+}
+
+/// 传给协议级结构化输出的 JSON Schema 描述。
+final class JsonSchemaSpec {
+  const JsonSchemaSpec({required this.name, required this.schema});
+
+  final String name;
+  final Map<String, Object?> schema;
+}
+
 /// 一次 chat 调用的输入。
 ///
 /// ⚠️ **这里没有取消信号字段** —— 中途取消（用户退出页面、重试时掐掉上一发）
@@ -51,6 +82,7 @@ final class ChatRequest {
     this.temperature,
     this.maxTokens,
     this.timeoutMs,
+    this.jsonSchema,
   });
 
   final String system;
@@ -61,6 +93,9 @@ final class ChatRequest {
 
   final int? maxTokens;
   final int? timeoutMs;
+
+  /// 期望的严格 JSON Schema；为 null 时表示普通文本输出，不附带结构化参数。
+  final JsonSchemaSpec? jsonSchema;
 }
 
 /// 一次 chat 调用的输出。
@@ -79,20 +114,64 @@ final class ChatResponse {
 
 /// token 用量（各家协议的字段名归一到这里，参考 ccg-gateway 的统一用量语义）。
 final class ChatUsage {
-  const ChatUsage({this.inputTokens, this.outputTokens, this.totalTokens});
+  const ChatUsage({
+    this.inputTokens,
+    this.outputTokens,
+    this.totalTokens,
+    this.cachedInputTokens,
+  });
 
+  /// 总输入 token（含缓存命中的部分，三家协议统一口径）。
   final int? inputTokens;
   final int? outputTokens;
   final int? totalTokens;
 
+  /// 命中提示词缓存的输入 token 数；服务商未返回该字段时为 null。
+  final int? cachedInputTokens;
+
   int get total => totalTokens ?? ((inputTokens ?? 0) + (outputTokens ?? 0));
+
+  /// 缓存命中率（0.0 ~ 1.0）；当未上报缓存字段或总输入为 0 时为 null。
+  double? get cacheHitRate {
+    final cached = cachedInputTokens;
+    final input = inputTokens;
+    if (cached == null || input == null || input <= 0) return null;
+    return (cached / input).clamp(0.0, 1.0);
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    if (inputTokens != null) 'inputTokens': inputTokens,
+    if (outputTokens != null) 'outputTokens': outputTokens,
+    if (totalTokens != null) 'totalTokens': totalTokens,
+    if (cachedInputTokens != null) 'cachedInputTokens': cachedInputTokens,
+  };
+
+  static ChatUsage? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    int? asNum(Object? v) => v is num ? v.toInt() : null;
+    final input = asNum(raw['inputTokens']);
+    final output = asNum(raw['outputTokens']);
+    final total = asNum(raw['totalTokens']);
+    final cached = asNum(raw['cachedInputTokens']);
+    if (input == null && output == null && total == null && cached == null) return null;
+    return ChatUsage(
+      inputTokens: input,
+      outputTokens: output,
+      totalTokens: total,
+      cachedInputTokens: cached,
+    );
+  }
 
   ChatUsage operator +(ChatUsage? other) {
     if (other == null) return this;
+    final hasCached = cachedInputTokens != null || other.cachedInputTokens != null;
     return ChatUsage(
       inputTokens: (inputTokens ?? 0) + (other.inputTokens ?? 0),
       outputTokens: (outputTokens ?? 0) + (other.outputTokens ?? 0),
       totalTokens: total + other.total,
+      cachedInputTokens: hasCached
+          ? (cachedInputTokens ?? 0) + (other.cachedInputTokens ?? 0)
+          : null,
     );
   }
 }
@@ -186,15 +265,11 @@ enum ProviderType {
   openaiCompat('OpenAI Chat'),
   openaiResponses('OpenAI Response'),
   anthropic('Anthropic'),
-  gemini('Gemini'),
   fake('Fake');
 
   const ProviderType(this.wire);
 
   /// 落设置、进备份包的字面值，**同时也是界面上显示的名字**。
-  ///
-  /// 一份字面量管两件事，所以不再另做「协议 → 显示名」的映射：
-  /// 之前两套并存，结果就是设置页选「OpenAI Chat」、列表里写着 `openai-compat`。
   final String wire;
 
   static ProviderType fromWire(String value) {
@@ -205,9 +280,6 @@ enum ProviderType {
   }
 
   /// 反解，认不出来就用 [fallback]。
-  ///
-  /// 给「读设置」用：`providerType` 得在运行期验一遍，
-  /// Dart 读的是库里的 JSON 字符串，所以必须有个运行时兜底。
   static ProviderType fromWireOr(Object? value, ProviderType fallback) {
     for (final type in values) {
       if (type.wire == value) return type;
@@ -218,9 +290,7 @@ enum ProviderType {
 
 /// 主模型 / 转写的调用配置。
 ///
-/// 认证头由适配器自动决定，**不是可配项**（早先的 `authStyle` 已删）：
-/// OpenAI Chat 恒发 `Authorization: Bearer`；Anthropic 默认也发 Bearer，
-/// 仅在 401/403 时改用 legacy 的 `x-api-key` 重试一次。见 `anthropic.dart` 的类注释。
+/// 认证头统一由适配器发 `Authorization: Bearer`。
 final class ProviderConfig {
   const ProviderConfig({
     required this.providerType,
@@ -228,6 +298,7 @@ final class ProviderConfig {
     this.baseUrl,
     this.apiKey,
     this.userAgent,
+    this.structuredOutput,
   });
 
   final ProviderType providerType;
@@ -242,6 +313,18 @@ final class ProviderConfig {
 
   /// 部分网关按 User-Agent 路由，需要伪装成已知客户端（如 `claude-cli/…`）。
   final String? userAgent;
+
+  /// 已探测或期望使用的协议级结构化输出档位；为 null 时不附带协议级参数。
+  final StructuredOutputMode? structuredOutput;
+
+  ProviderConfig withStructuredOutput(StructuredOutputMode? mode) => ProviderConfig(
+    providerType: providerType,
+    model: model,
+    baseUrl: baseUrl,
+    apiKey: apiKey,
+    userAgent: userAgent,
+    structuredOutput: mode,
+  );
 }
 
 /// 主模型适配器：一问一答。

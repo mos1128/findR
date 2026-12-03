@@ -327,7 +327,7 @@ void main() {
               {
                 'type': 'message',
                 'content': [
-                  {'output_text': '{"ok":1}'},
+                  {'type': 'output_text', 'text': '{"ok":1}'},
                 ],
               },
             ],
@@ -365,11 +365,13 @@ void main() {
       expect(contentList[1]['type'], 'input_image');
     });
 
-    test('SSE 流式兜底提取增量', () async {
+    test('SSE 流式只提取标准 output_text.delta，不被 output_text.done 重复拼接', () async {
       final sse = [
-        'data: {"delta":"{\\"a\\":"}',
+        'data: {"type":"response.output_text.delta","delta":"{\\"a\\":"}',
         '',
-        'data: {"delta":"1}"}',
+        'data: {"type":"response.output_text.delta","delta":"1}"}',
+        '',
+        'data: {"type":"response.output_text.done","text":"{\\"a\\":1}"}',
         '',
         'data: [DONE]',
         '',
@@ -384,11 +386,11 @@ void main() {
   });
 
   // ─────────────────────────────────────────────────────────────
-  // anthropic · LLM（含 401/403 的 legacy 头兜底）
+  // anthropic · LLM
   // ─────────────────────────────────────────────────────────────
 
   group('anthropic LLM', () {
-    test('图片走 source base64 块，认证头默认发 Bearer', () async {
+    test('图片走 source base64 块，认证头统一发 Bearer，system 带 ephemeral 缓存断点', () async {
       final fake = FakeHttpClient([
         const FakeResponse(
           json: {
@@ -415,7 +417,13 @@ void main() {
       expect(fake.headers[0]['anthropic-version'], '2023-06-01');
 
       final body = fake.jsonBody(0);
-      expect(body['system'], '你是整理助手');
+      expect(body['system'], [
+        {
+          'type': 'text',
+          'text': '你是整理助手',
+          'cache_control': {'type': 'ephemeral'},
+        },
+      ]);
       final messages = (body['messages']! as List).cast<Map>();
       final content = (messages[0]['content']! as List).cast<Map>();
       expect(content[0], {'type': 'text', 'text': '口述原文'});
@@ -425,55 +433,17 @@ void main() {
       });
     });
 
-    test('只在 401/403 时改用 legacy 的 x-api-key 重试一次', () async {
-      final fake = FakeHttpClient([
-        const FakeResponse(status: 401, text: '{"error":{"type":"authentication_error"}}'),
-        const FakeResponse(
-          json: {
-            'content': [
-              {'type': 'text', 'text': 'ok'},
-            ],
-          },
-        ),
-      ]);
-      final res = await AnthropicAdapter(
-        client: fake,
-      ).chat(ChatRequest(system: 's', parts: [TextPart('t')]), anthropicCfg);
-
-      expect(res.text, 'ok');
-      expect(fake.callCount, 2);
-
-      expect(fake.headers[0]['authorization'], 'Bearer sk-test');
-      expect(fake.headers[1]['x-api-key'], 'sk-test');
-      expect(fake.headers[1]['authorization'], isNull);
-      // 兜底那次仍要带上协议头，别把 anthropic-version 丢了
-      expect(fake.headers[1]['anthropic-version'], '2023-06-01');
-      expect(fake.headers[1]['content-type'], 'application/json');
-    });
-
-    test('非认证类失败不重试（不拿兜底掩盖真实错误）', () async {
-      final fake = FakeHttpClient([const FakeResponse(status: 500, text: 'boom')]);
-      await expectLater(
-        () => AnthropicAdapter(
-          client: fake,
-        ).chat(ChatRequest(system: 's', parts: [TextPart('t')]), anthropicCfg),
-        throwsA(isA<HttpStatusException>().having((e) => e.status, 'status', 500)),
-      );
-      expect(fake.callCount, 1);
-    });
-
-    test('兜底也失败时抛出状态码（重试了两次、不静默）', () async {
-      final fake = FakeHttpClient([
-        const FakeResponse(status: 401, text: 'no'),
-        const FakeResponse(status: 401, text: 'still no'),
-      ]);
-      await expectLater(
-        () => AnthropicAdapter(
-          client: fake,
-        ).chat(ChatRequest(system: 's', parts: [TextPart('t')]), anthropicCfg),
-        throwsA(isA<HttpStatusException>().having((e) => e.status, 'status', 401)),
-      );
-      expect(fake.callCount, 2);
+    test('401 / 500 均直接抛出状态码，不额外重试', () async {
+      for (final status in <int>[401, 500]) {
+        final fake = FakeHttpClient([FakeResponse(status: status, text: 'fail')]);
+        await expectLater(
+          () => AnthropicAdapter(
+            client: fake,
+          ).chat(ChatRequest(system: 's', parts: [TextPart('t')]), anthropicCfg),
+          throwsA(isA<HttpStatusException>().having((e) => e.status, 'status', status)),
+        );
+        expect(fake.callCount, 1);
+      }
     });
 
     test('SSE 流式解析 content_block_delta + delta.text_delta', () async {
@@ -859,7 +829,7 @@ void main() {
       expect(vision.detail, contains('降级成纯附件'));
     });
 
-    test('probeLlm：先验纯文本连通性，再探图片能力（一共两次请求）', () async {
+    test('probeLlm：先验纯文本连通性，再探图片能力与结构化输出能力（一共三次请求）', () async {
       final fake = FakeHttpClient([
         const FakeResponse(
           json: {
@@ -879,13 +849,23 @@ void main() {
             ],
           },
         ),
+        const FakeResponse(
+          json: {
+            'choices': [
+              {
+                'message': {'content': '{"ok": true}'},
+              },
+            ],
+          },
+        ),
       ]);
       final caps = await probeLlm(OpenAICompatAdapter(client: fake), testCfg);
 
       expect(caps.text, isTrue);
       expect(caps.vision, isTrue);
       expect(caps.visionStatus, CapabilityStatus.ok);
-      expect(fake.callCount, 2);
+      expect(caps.structuredOutput, StructuredOutputMode.jsonSchema);
+      expect(fake.callCount, 3);
 
       // 第一个请求必须是纯文本，不能带样本 —— 用户要的是「我配的对不对」这个答案
       final firstMessages = (fake.jsonBody(0)['messages']! as List).cast<Map>();
@@ -893,6 +873,8 @@ void main() {
         (firstMessages[1]['content']! as List).map((c) => (c as Map)['type']),
         ['text'],
       );
+      // 第三个请求带严格 json_schema
+      expect((fake.jsonBody(2)['response_format']! as Map)['type'], 'json_schema');
     });
 
     test('probeLlm：图片「没测出来」不算不支持 —— vision 必须保持 true', () async {
@@ -917,11 +899,21 @@ void main() {
             ],
           },
         ),
+        const FakeResponse(
+          json: {
+            'choices': [
+              {
+                'message': {'content': '{"ok": true}'},
+              },
+            ],
+          },
+        ),
       ]);
       final caps = await probeLlm(OpenAICompatAdapter(client: fake), testCfg);
 
       expect(caps.visionStatus, CapabilityStatus.unknown);
       expect(caps.vision, isTrue);
+      expect(caps.structuredOutput, StructuredOutputMode.jsonSchema);
     });
 
     test('probeLlm：端点明确否定图片时，vision 才是 false（该锁就锁）', () async {
@@ -936,11 +928,22 @@ void main() {
           },
         ),
         const FakeResponse(status: 400, text: 'this model does not support image input'),
+        const FakeResponse(status: 400, text: 'json_schema not supported'),
+        const FakeResponse(
+          json: {
+            'choices': [
+              {
+                'message': {'content': '{"ok": true}'},
+              },
+            ],
+          },
+        ),
       ]);
       final caps = await probeLlm(OpenAICompatAdapter(client: fake), testCfg);
 
       expect(caps.visionStatus, CapabilityStatus.unsupported);
       expect(caps.vision, isFalse);
+      expect(caps.structuredOutput, StructuredOutputMode.jsonObject);
     });
 
     test('probeLlm：配置就没通过时短路，不再白等一个超时', () async {
@@ -952,6 +955,7 @@ void main() {
       expect(caps.vision, isFalse);
       expect(caps.visionDetail, contains('未测'));
       expect(caps.visionStatus, CapabilityStatus.error);
+      expect(caps.structuredOutput, StructuredOutputMode.none);
       expect(fake.callCount, 1);
     });
 
@@ -967,11 +971,206 @@ void main() {
           },
         ),
         const FakeResponse(status: 429, text: 'rate limited'),
+        const FakeResponse(status: 429, text: 'rate limited'),
+        const FakeResponse(status: 429, text: 'rate limited'),
       ]);
       final caps = await probeLlm(OpenAICompatAdapter(client: fake), testCfg);
       expect(caps.text, isTrue);
       expect(caps.visionStatus, CapabilityStatus.error);
       expect(caps.vision, isTrue);
+      expect(caps.structuredOutput, StructuredOutputMode.none);
+    });
+
+    test('OpenAICompatAdapter：按 structuredOutput 发送 response_format，400 直接抛错不重试', () async {
+      final okFake = FakeHttpClient([
+        const FakeResponse(
+          json: {
+            'choices': [
+              {
+                'message': {'content': '{"ok": true}'},
+              },
+            ],
+          },
+        ),
+      ]);
+      final res = await OpenAICompatAdapter(client: okFake).chat(
+        const ChatRequest(
+          system: 'return json',
+          parts: [TextPart('hi')],
+          jsonSchema: probeJsonSchema,
+        ),
+        testCfg.withStructuredOutput(StructuredOutputMode.jsonSchema),
+      );
+      expect(res.text, '{"ok": true}');
+      expect(okFake.callCount, 1);
+      expect((okFake.jsonBody(0)['response_format']! as Map)['type'], 'json_schema');
+
+      final errFake = FakeHttpClient([const FakeResponse(status: 400, text: 'bad schema')]);
+      await expectLater(
+        () => OpenAICompatAdapter(client: errFake).chat(
+          const ChatRequest(
+            system: 'return json',
+            parts: [TextPart('hi')],
+            jsonSchema: probeJsonSchema,
+          ),
+          testCfg.withStructuredOutput(StructuredOutputMode.jsonSchema),
+        ),
+        throwsA(isA<HttpStatusException>().having((e) => e.status, 'status', 400)),
+      );
+      expect(errFake.callCount, 1);
+    });
+
+    test('OpenAIResponsesAdapter：发送平铺 text.format 并正确解析响应', () async {
+      final fake = FakeHttpClient([
+        const FakeResponse(
+          json: {
+            'output': [
+              {
+                'type': 'message',
+                'content': [
+                  {'type': 'output_text', 'text': '{"ok": true}'},
+                ],
+              },
+            ],
+          },
+        ),
+      ]);
+      final cfg = const ProviderConfig(
+        providerType: ProviderType.openaiResponses,
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-6.1',
+        apiKey: 'k',
+        structuredOutput: StructuredOutputMode.jsonSchema,
+      );
+      final res = await OpenAIResponsesAdapter(client: fake).chat(
+        const ChatRequest(
+          system: 'return json',
+          parts: [TextPart('hi')],
+          jsonSchema: probeJsonSchema,
+        ),
+        cfg,
+      );
+      expect(res.text, '{"ok": true}');
+      expect(fake.callCount, 1);
+      final format = (fake.jsonBody(0)['text']! as Map)['format']! as Map;
+      expect(format['type'], 'json_schema');
+      expect(format['name'], 'findr_probe');
+      expect(format['strict'], isTrue);
+      expect(format.containsKey('json_schema'), isFalse);
+    });
+
+    test('AnthropicAdapter：发送 output_config.format、cache_control 并提取 thinking 块与用量', () async {
+      final fake = FakeHttpClient([
+        const FakeResponse(
+          json: {
+            'content': [
+              {'type': 'thinking', 'thinking': '先判断物品位置'},
+              {'type': 'text', 'text': '{"ok": true}'},
+            ],
+            'usage': {
+              'input_tokens': 200,
+              'cache_read_input_tokens': 800,
+              'output_tokens': 150,
+            },
+          },
+        ),
+      ]);
+      final cfg = const ProviderConfig(
+        providerType: ProviderType.anthropic,
+        baseUrl: 'https://api.anthropic.com',
+        model: 'claude-sonnet-5-5',
+        apiKey: 'k',
+        structuredOutput: StructuredOutputMode.jsonSchema,
+      );
+      final res = await AnthropicAdapter(client: fake).chat(
+        const ChatRequest(
+          system: 'return json',
+          parts: [TextPart('hi')],
+          jsonSchema: probeJsonSchema,
+        ),
+        cfg,
+      );
+      expect(res.text, '{"ok": true}');
+      expect(res.reasoning, '先判断物品位置');
+      expect(res.usage?.inputTokens, 1000);
+      expect(res.usage?.outputTokens, 150);
+      expect(res.usage?.cachedInputTokens, 800);
+      expect(res.usage?.cacheHitRate, closeTo(0.8, 0.001));
+      expect(fake.callCount, 1);
+      final outFormat = (fake.jsonBody(0)['output_config']! as Map)['format']! as Map;
+      expect(outFormat['type'], 'json_schema');
+    });
+
+    test('SSE 流式响应：三协议都能提取正文、思考过程与 token/缓存用量', () async {
+      // 1. OpenAI Chat SSE（含 DeepSeek prompt_cache_hit_tokens）
+      final chatFake = FakeHttpClient([
+        const FakeResponse(
+          sse:
+              'data: {"choices":[{"delta":{"reasoning_content":"想一下"}}]}\n'
+              'data: {"choices":[{"delta":{"content":"好了"}}]}\n'
+              'data: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":50,"total_tokens":1050,"prompt_cache_hit_tokens":700}}\n'
+              'data: [DONE]\n',
+        ),
+      ]);
+      final chatRes = await OpenAICompatAdapter(client: chatFake).chat(
+        const ChatRequest(system: 's', parts: [TextPart('u')]),
+        testCfg,
+      );
+      expect(chatRes.text, '好了');
+      expect(chatRes.reasoning, '想一下');
+      expect(chatRes.usage?.inputTokens, 1000);
+      expect(chatRes.usage?.outputTokens, 50);
+      expect(chatRes.usage?.cachedInputTokens, 700);
+
+      // 2. OpenAI Responses SSE（response.completed 携带 usage）
+      final respFake = FakeHttpClient([
+        const FakeResponse(
+          sse:
+              'data: {"type":"response.reasoning_summary_text.delta","delta":"推理中"}\n'
+              'data: {"type":"response.output_text.delta","delta":"完成"}\n'
+              'data: {"type":"response.completed","response":{"usage":{"input_tokens":800,"output_tokens":40,"input_tokens_details":{"cached_tokens":600}}}}\n',
+        ),
+      ]);
+      final respRes = await OpenAIResponsesAdapter(client: respFake).chat(
+        const ChatRequest(system: 's', parts: [TextPart('u')]),
+        const ProviderConfig(
+          providerType: ProviderType.openaiResponses,
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-6.1',
+          apiKey: 'k',
+        ),
+      );
+      expect(respRes.text, '完成');
+      expect(respRes.reasoning, '推理中');
+      expect(respRes.usage?.inputTokens, 800);
+      expect(respRes.usage?.outputTokens, 40);
+      expect(respRes.usage?.cachedInputTokens, 600);
+
+      // 3. Anthropic Messages SSE（message_start + message_delta 合并）
+      final anthFake = FakeHttpClient([
+        const FakeResponse(
+          sse:
+              'data: {"type":"message_start","message":{"usage":{"input_tokens":100,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}\n'
+              'data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"分析"}}\n'
+              'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"收到"}}\n'
+              'data: {"type":"message_delta","usage":{"output_tokens":60}}\n',
+        ),
+      ]);
+      final anthRes = await AnthropicAdapter(client: anthFake).chat(
+        const ChatRequest(system: 's', parts: [TextPart('u')]),
+        const ProviderConfig(
+          providerType: ProviderType.anthropic,
+          baseUrl: 'https://api.anthropic.com',
+          model: 'claude-sonnet-5-5',
+          apiKey: 'k',
+        ),
+      );
+      expect(anthRes.text, '收到');
+      expect(anthRes.reasoning, '分析');
+      expect(anthRes.usage?.inputTokens, 1000);
+      expect(anthRes.usage?.outputTokens, 60);
+      expect(anthRes.usage?.cachedInputTokens, 900);
+      expect(anthRes.usage?.cacheHitRate, closeTo(0.9, 0.001));
     });
   });
 }

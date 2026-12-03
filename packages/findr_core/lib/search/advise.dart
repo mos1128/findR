@@ -12,6 +12,7 @@
 /// 拿不准的进 maybe 而不是被静默删掉、库里的缺口写进 missing 而不是假装没有。
 library;
 
+import '../parse/json_schemas.dart';
 import '../parse/model_json.dart';
 import '../parse/outputs.dart';
 import '../parse/schema.dart';
@@ -86,6 +87,7 @@ Future<AdviceResult> adviseFromInventory(
           TextPart(buildP4Input(query, scenario, inventory.total, inventory.text)),
         ],
         temperature: 0.1,
+        jsonSchema: p4JsonSchema,
       ),
       deps.cfg,
     );

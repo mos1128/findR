@@ -53,7 +53,7 @@ final class ExportResult {
 Future<ExportResult> exportBackup(
   BackupDeps deps, {
   DateTime? now,
-  Map<String, String>? secrets,
+  Map<String, String> secrets = const <String, String>{},
   List<String>? extraMediaPaths,
 }) async {
   final builder = BytesBuilder(copy: false);
@@ -77,7 +77,7 @@ Future<ExportResult> exportBackup(
 Future<ExportReport> exportBackupStream(
   BackupDeps deps, {
   DateTime? now,
-  Map<String, String>? secrets,
+  Map<String, String> secrets = const <String, String>{},
   List<String>? extraMediaPaths,
   required ZipChunkWriter write,
 }) async {
@@ -206,13 +206,8 @@ final class ImportResult {
   final ImportReport report;
   final ImportManifestInfo manifestInfo;
 
-  /// 包里带回来的 API Key（键名 = `ApiKeySlot.storageKey`）。
-  ///
-  /// ⚠️ **core 不会自己去写 Keystore** —— 那是平台层的事（core 不该依赖
-  /// `flutter_secure_storage`）。这里只是把值交给调用方，写不写由界面决定。
-  ///
-  /// `null` = 老包没有 `apiKeys` 字段；空 map = 包带了这个字段但本机一把都没配。
-  final Map<String, String>? apiKeys;
+  /// 包里带回来的 API Key（键名 = `ApiKeySlot.storageKey`），空 map 表示包里未配 Key。
+  final Map<String, String> apiKeys;
 }
 
 /// 浅层校验 + 转成强类型清单。
@@ -291,7 +286,6 @@ Future<ImportResult> importBackup(
     merged: merged,
     mediaWritten: mediaWritten,
     mediaOverwritten: mediaOverwritten,
-    mediaEntryCount: mediaEntries.length,
   );
 }
 
@@ -360,7 +354,6 @@ Future<ImportResult> importBackupStream(
     merged: merged,
     mediaWritten: mediaWritten,
     mediaOverwritten: mediaOverwritten,
-    mediaEntryCount: mediaEntries.length,
   );
 }
 
@@ -369,7 +362,6 @@ ImportResult _importResult({
   required ImportReport merged,
   required int mediaWritten,
   required int mediaOverwritten,
-  required int mediaEntryCount,
 }) => ImportResult(
   report: merged.withMedia(
     mediaWritten: mediaWritten,
@@ -379,9 +371,7 @@ ImportResult _importResult({
     schemaVersion: manifest.schemaVersion,
     exportedAt: manifest.exportedAt,
     cards: manifest.cards.length,
-    // ⚠️ `media` 缺失（老包）才退回「按实际成员数」；**空数组不退回** ——
-    // 这正是 `media` 在 [BackupManifest] 里是 `List?` 而不是 `List` 的原因。
-    media: manifest.media?.length ?? mediaEntryCount,
+    media: manifest.media.length,
   ),
   apiKeys: manifest.apiKeys,
 );

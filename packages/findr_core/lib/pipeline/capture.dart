@@ -13,6 +13,7 @@ library;
 
 import '../db/driver.dart';
 import '../db/repository.dart';
+import '../parse/json_schemas.dart';
 import '../parse/model_json.dart';
 import '../parse/outputs.dart';
 import '../parse/schema.dart';
@@ -22,6 +23,7 @@ import '../providers/media.dart';
 import '../providers/types.dart';
 import '../types.dart';
 import '../util/iso.dart';
+import 'edit.dart' show recordInitialCaptureExchange;
 
 /// 单卡送模型分析的图片上限。需求把「可配 N 张」列为非 MVP，这里是固定的请求体护栏。
 const int defaultMaxAnalyzeImages = 6;
@@ -190,6 +192,7 @@ final class UnderstandingParsed extends UnderstandingResult {
     required this.fields,
     required this.usedImages,
     this.reply = '',
+    this.reasoning,
     this.usage,
   });
 
@@ -198,8 +201,11 @@ final class UnderstandingParsed extends UnderstandingResult {
   /// 本次真的把图送出去了 —— 落库时据此决定要不要置「已分析」。
   final bool usedImages;
 
-  /// 补充对话模式下模型的自然语言回复；常规理解时为空串。
+  /// 模型输出的自然语言回复；未提供时为空串。
   final String reply;
+
+  /// 思考型模型该轮产出的思考过程（仅用于折叠查看，不回传下一轮）。
+  final String? reasoning;
 
   final ChatUsage? usage;
 }
@@ -210,7 +216,6 @@ Future<UnderstandingResult> runUnderstanding(
   required bool vision,
   String? userPromptOverride,
   String? knownQueryOverride,
-  String? extraSystem,
 }) async {
   final images = card.images ?? const <String>[];
   final text = card.transcript;
@@ -246,7 +251,7 @@ Future<UnderstandingResult> runUnderstanding(
       ? TextOnlyMode.unsupported
       : (images.isNotEmpty && imagesToSend.isEmpty ? TextOnlyMode.off : null);
 
-  final baseSystem = buildP1System(
+  final system = buildP1System(
     categories: formatCategoriesForPrompt(listCategories(deps.db)),
     locations: formatLocationsForPrompt(listLocations(deps.db)),
     known: formatKnownItemsForPrompt(
@@ -255,23 +260,30 @@ Future<UnderstandingResult> runUnderstanding(
     textOnly: textOnly,
     body: readPromptBody(deps.db, PromptId.p1),
   );
-  final system = (extraSystem != null && extraSystem.isNotEmpty)
-      ? '$baseSystem\n\n$extraSystem'
-      : baseSystem;
   Future<ChatResponse> call(String extra) => deps.llm.chat(
-    ChatRequest(system: system + extra, parts: parts, temperature: 0.1),
+    ChatRequest(
+      system: system + extra,
+      parts: parts,
+      temperature: 0.1,
+      jsonSchema: p1JsonSchema,
+    ),
     deps.cfg,
   );
 
   ParseResult<P1Output> parsed;
   ChatUsage? usage;
+  String? reasoning;
   try {
     final first = await call('');
     usage = first.usage;
+    reasoning = first.reasoning;
     parsed = parseModelJson(first.text, P1OutputSchema.tryParse);
     if (parsed is! ParseOk<P1Output>) {
       final second = await call('\n\n注意：只输出一个合法 JSON 对象，不要任何多余文字。');
       usage = usage == null ? second.usage : usage + second.usage;
+      if (second.reasoning != null && second.reasoning!.trim().isNotEmpty) {
+        reasoning = second.reasoning;
+      }
       parsed = parseModelJson(second.text, P1OutputSchema.tryParse);
     }
   } catch (e) {
@@ -298,6 +310,7 @@ Future<UnderstandingResult> runUnderstanding(
   return UnderstandingParsed(
     usedImages: imagesToSend.isNotEmpty,
     reply: out.reply,
+    reasoning: reasoning,
     usage: usage,
     fields: ParsedCardFields(
       categoryId: categoryId,
@@ -420,13 +433,22 @@ Future<AdvanceResult> advanceCard(
     case UnderstandingError(:final error):
       markRetry(deps.db, cardId, error, clock());
       return AdvanceResult(card: reload(), outcome: AdvanceOutcome.retry, error: error);
-    case UnderstandingParsed(:final fields, :final usedImages, :final usage):
+    case UnderstandingParsed(:final fields, :final usedImages, :final reply, :final reasoning, :final usage):
       final now = clock();
       applyParseResult(deps.db, cardId, fields, now, idGen: deps.idGenerator);
-      ensureAskMessage(deps.db, cardId, fields.ask, now, idGen: deps.idGenerator);
       // 本次真的把图送出去了才算「已分析」，否则卡片要一直带着「未分析」角标
       if (usedImages) setVisionAnalyzed(deps.db, cardId, true, clock());
-      return AdvanceResult(card: reload(), outcome: AdvanceOutcome.activated, usage: usage);
+      final activeCard = reload();
+      recordInitialCaptureExchange(
+        deps.db,
+        activeCard,
+        now,
+        reply: reply,
+        reasoning: reasoning,
+        usage: usage,
+        idGen: deps.idGenerator,
+      );
+      return AdvanceResult(card: activeCard, outcome: AdvanceOutcome.activated, usage: usage);
   }
 }
 

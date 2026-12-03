@@ -20,3 +20,14 @@ List<T>? parseJsonArray<T>(Object? value) {
     return null;
   }
 }
+
+Map<String, Object?>? parseJsonObject(Object? value) {
+  if (value == null) return null;
+  try {
+    final decoded = jsonDecode(value.toString());
+    if (decoded is! Map) return null;
+    return decoded.cast<String, Object?>();
+  } catch (_) {
+    return null;
+  }
+}

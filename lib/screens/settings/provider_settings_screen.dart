@@ -430,6 +430,8 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
               vision: caps.vision,
               visionDetail: caps.visionDetail,
               visionStatus: caps.visionStatus,
+              structuredOutput: caps.structuredOutput,
+              structuredOutputDetail: caps.structuredOutputDetail,
               // ⚠️ 必须用 isoUtc()，与库里其余时间列同口径
               probedAt: isoUtc(DateTime.now()),
               probedModel: cfg.model,
@@ -835,9 +837,14 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
           ? '● 图像分析：支持 — ${caps.visionDetail}'
           : '○ 图像分析：不支持 — ${caps.visionDetail}',
     };
+    final structured = switch (caps.structuredOutput) {
+      StructuredOutputMode.jsonSchema => '● 结构化输出：${caps.structuredOutputDetail}',
+      StructuredOutputMode.jsonObject => '● 结构化输出：${caps.structuredOutputDetail}',
+      StructuredOutputMode.none => '○ 结构化输出：${caps.structuredOutputDetail}',
+    };
     final tail = caps.text
         ? ''
         : '\n\n核对 Base URL、API Key 与模型名。';
-    return '$connectivity\n$vision$tail';
+    return '$connectivity\n$vision\n$structured$tail';
   }
 }

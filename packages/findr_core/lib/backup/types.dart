@@ -16,6 +16,7 @@ library;
 import 'dart:async';
 import 'dart:typed_data';
 
+import '../providers/types.dart' show ChatUsage;
 import '../types.dart';
 
 /// 备份文件的随机访问源。
@@ -197,8 +198,8 @@ final class BackupManifest {
     required this.aliases,
     this.cardMessages = const <CardMessage>[],
     required this.settings,
-    required this.media,
-    this.apiKeys,
+    this.media = const <MediaEntryMeta>[],
+    this.apiKeys = const <String, String>{},
   });
 
   factory BackupManifest.fromJson(Map<String, Object?> json) => BackupManifest(
@@ -213,14 +214,12 @@ final class BackupManifest {
     aliases: _listOf(json['aliases'], BackupAlias.fromJson),
     cardMessages: _listOf(json['cardMessages'], cardMessageFromJson),
     settings: (json['settings'] as Map?)?.cast<String, Object?>() ?? <String, Object?>{},
-    // ⚠️ **null 与空数组在这里语义不同**：老包可能压根没有 `media` 键
-    // （「清单里有 media 字段」与「一个媒体都没有」正是靠这个区分），
-    // 所以「键不存在」要保留成 null，不能塌成 `[]`。
-    media: json.containsKey('media') ? _listOf(json['media'], MediaEntryMeta.fromJson) : null,
-    // 老包没有这个键 ⇒ null（「没带 Key」），与「带了但为空」不是一回事。
-    apiKeys: (json['apiKeys'] as Map?)?.map(
-      (k, v) => MapEntry<String, String>(k.toString(), v.toString()),
-    ),
+    media: _listOf(json['media'], MediaEntryMeta.fromJson),
+    apiKeys:
+        (json['apiKeys'] as Map?)?.map(
+          (k, v) => MapEntry<String, String>(k.toString(), v.toString()),
+        ) ??
+        const <String, String>{},
   );
 
   final String format;
@@ -240,15 +239,13 @@ final class BackupManifest {
   /// 非机密设置（**绝不含 Key / 生物锁**）。
   final Map<String, Object?> settings;
 
-  final List<MediaEntryMeta>? media;
+  final List<MediaEntryMeta> media;
 
   /// 随包带走的 API Key（键名与 `ApiKeySlot.storageKey` 对齐）。
   ///
-  /// **导出时总是带走 Key**（换机后不用重填）。
-  ///
-  /// `null` = 这份包没带 Key（老包）；空 map = 本机没有配置 Key。
+  /// **导出时总是带走 Key**（换机后不用重填），空 map 表示本机没有配置 Key。
   /// core **不自己读 Key**（它在 Keystore 里，只有平台层够得着），只负责搬运。
-  final Map<String, String>? apiKeys;
+  final Map<String, String> apiKeys;
 
   /// 回填媒体索引（`pack.dart` 写完文件后才能算出 size/crc32）。
   ///
@@ -271,7 +268,7 @@ final class BackupManifest {
   );
 
   /// 挂上要随包带走的 Key。平台层固定传入本机全部 Key。
-  BackupManifest withApiKeys(Map<String, String>? keys) => BackupManifest(
+  BackupManifest withApiKeys(Map<String, String> keys) => BackupManifest(
     format: format,
     formatVersion: formatVersion,
     schemaVersion: schemaVersion,
@@ -301,10 +298,8 @@ final class BackupManifest {
     'aliases': aliases.map((a) => a.toJson()).toList(),
     if (cardMessages.isNotEmpty) 'cardMessages': cardMessages.map(cardMessageToJson).toList(),
     'settings': settings,
-    'media': (media ?? const <MediaEntryMeta>[]).map((m) => m.toJson()).toList(),
-    // 没带 Key 就**完全不写这个键** —— 老包与「关掉开关导出的包」形状一致，
-    // 导入侧永远能靠 `apiKeys == null` 分辨「没带」。
-    if (apiKeys != null) 'apiKeys': apiKeys,
+    'media': media.map((m) => m.toJson()).toList(),
+    'apiKeys': apiKeys,
   };
 }
 
@@ -314,6 +309,8 @@ Map<String, Object?> cardMessageToJson(CardMessage m) => <String, Object?>{
   'role': m.role.wire,
   'content': m.content,
   if (m.summary != null) 'summary': m.summary,
+  if (m.reasoning != null) 'reasoning': m.reasoning,
+  if (m.usage != null) 'usage': m.usage!.toJson(),
   'createdAt': m.createdAt,
 };
 
@@ -323,6 +320,8 @@ CardMessage cardMessageFromJson(Map<String, Object?> json) => CardMessage(
   role: CardMessageRole.fromWire((json['role'] ?? 'user').toString()),
   content: (json['content'] ?? '').toString(),
   summary: json['summary'] as String?,
+  reasoning: json['reasoning'] as String?,
+  usage: ChatUsage.fromJson(json['usage']),
   createdAt: (json['createdAt'] ?? '').toString(),
 );
 

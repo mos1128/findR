@@ -23,7 +23,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 const _magic = <int>[0x50, 0x4B, 0x03, 0x04];
-const _tag = 'v0.2.0+3';
+const _tag = 'v0.2.0';
 
 List<int> _fakeApk(int size) => <int>[..._magic, ...List<int>.filled(size - _magic.length, 0x2A)];
 
@@ -178,7 +178,7 @@ void main() {
     expect(find.text('待安装'), findsOneWidget);
 
     // 新版本 tag → 重新默认展开
-    const nextTag = 'v0.3.0+1';
+    const nextTag = 'v0.3.0';
     apkFileFor(nextTag).writeAsBytesSync(_fakeApk(64));
     await container.read(updateDownloadProvider.notifier).start(info: _info(nextTag), channel: _gitee);
     await tester.pump();

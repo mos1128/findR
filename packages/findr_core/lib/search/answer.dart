@@ -7,6 +7,7 @@
 /// 片段为空时仍然值得调用：P3 的约束是「片段不足以回答时直接说没找到并说明缺什么线索」。
 library;
 
+import '../parse/json_schemas.dart';
 import '../parse/model_json.dart';
 import '../parse/outputs.dart';
 import '../parse/schema.dart';
@@ -98,6 +99,7 @@ Future<AnswerResult> answerFromCards(
         system: buildP3System(body: deps.promptBody),
         parts: <Part>[TextPart(buildP3Input(query, formatSnippets(cards)))],
         temperature: 0.1,
+        jsonSchema: p3JsonSchema,
       ),
       deps.cfg,
     );

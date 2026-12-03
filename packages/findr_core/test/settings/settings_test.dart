@@ -290,10 +290,6 @@ void main() {
 
     test('设置里出现不可能用到的协议时显式报错', () {
       expect(
-        () => makeLlmAdapter(const LlmSettings(providerType: ProviderType.gemini, model: 'm')),
-        throwsA(isA<UnsupportedError>()),
-      );
-      expect(
         () => makeLlmAdapter(const LlmSettings(providerType: ProviderType.fake, model: 'm')),
         throwsA(isA<UnsupportedError>()),
       );

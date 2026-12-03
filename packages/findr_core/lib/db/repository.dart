@@ -15,6 +15,7 @@ library;
 import 'dart:math';
 
 import '../parse/outputs.dart';
+import '../providers/types.dart' show ChatUsage;
 import '../search/builder.dart';
 import '../types.dart';
 import '../util/iso.dart';
@@ -949,6 +950,8 @@ CardMessage rowToCardMessage(Map<String, Object?> row) => CardMessage(
   role: CardMessageRole.fromWire(row['role'].toString()),
   content: row['content'].toString(),
   summary: _strOrNull(row['meta']),
+  reasoning: _strOrNull(row['reasoning']),
+  usage: ChatUsage.fromJson(parseJsonObject(row['usage'])),
   createdAt: row['created_at'].toString(),
 );
 
@@ -956,7 +959,7 @@ CardMessage rowToCardMessage(Map<String, Object?> row) => CardMessage(
 List<CardMessage> listCardMessages(SqliteDriver db, String cardId) {
   final rows = db
       .prepare(
-        'SELECT id, card_id, role, content, meta, created_at '
+        'SELECT id, card_id, role, content, meta, reasoning, usage, created_at '
         'FROM card_messages WHERE card_id = ? '
         'ORDER BY created_at ASC, rowid ASC',
       )
@@ -968,7 +971,7 @@ List<CardMessage> listCardMessages(SqliteDriver db, String cardId) {
 List<CardMessage> listAllCardMessages(SqliteDriver db) {
   final rows = db
       .prepare(
-        'SELECT id, card_id, role, content, meta, created_at '
+        'SELECT id, card_id, role, content, meta, reasoning, usage, created_at '
         'FROM card_messages ORDER BY created_at ASC, rowid ASC',
       )
       .all();
@@ -978,8 +981,9 @@ List<CardMessage> listAllCardMessages(SqliteDriver db) {
 void insertCardMessage(SqliteDriver db, CardMessage msg) {
   db
       .prepare(
-        'INSERT INTO card_messages (id, card_id, role, content, meta, created_at) '
-        'VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO card_messages '
+        '(id, card_id, role, content, meta, reasoning, usage, created_at) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       )
       .run(<Object?>[
         msg.id,
@@ -987,6 +991,8 @@ void insertCardMessage(SqliteDriver db, CardMessage msg) {
         msg.role.wire,
         msg.content,
         msg.summary,
+        msg.reasoning,
+        toJson(msg.usage?.toJson()),
         msg.createdAt,
       ]);
 }
@@ -998,6 +1004,8 @@ CardMessage appendCardMessage(
   required CardMessageRole role,
   required String content,
   String? summary,
+  String? reasoning,
+  ChatUsage? usage,
   required DateTime now,
   String Function() idGen = makeId,
 }) {
@@ -1007,6 +1015,8 @@ CardMessage appendCardMessage(
     role: role,
     content: content,
     summary: (summary != null && summary.trim().isNotEmpty) ? summary.trim() : null,
+    reasoning: (reasoning != null && reasoning.trim().isNotEmpty) ? reasoning.trim() : null,
+    usage: usage,
     createdAt: isoUtc(now),
   );
   insertCardMessage(db, msg);
@@ -1023,34 +1033,4 @@ void updateCardMessageContent(
   db
       .prepare('UPDATE card_messages SET content = ?, created_at = ? WHERE id = ?')
       .run(<Object?>[content, isoUtc(now), id]);
-}
-
-/// 若卡片带有 `ask` 且对话末尾尚未记录该句追问，补插一条助手消息。
-///
-/// 兼顾「首次理解产出追问」与「从旧版升上来的遗留 ask 卡片」，避免重复插入同一句。
-void ensureAskMessage(
-  SqliteDriver db,
-  String cardId,
-  String? ask,
-  DateTime now, {
-  String Function() idGen = makeId,
-}) {
-  final text = ask?.trim();
-  if (text == null || text.isEmpty) return;
-  final existing = listCardMessages(db, cardId);
-  for (var i = existing.length - 1; i >= 0; i--) {
-    if (existing[i].role == CardMessageRole.system) continue;
-    if (existing[i].role == CardMessageRole.assistant && existing[i].content.contains(text)) {
-      return;
-    }
-    break;
-  }
-  appendCardMessage(
-    db,
-    cardId: cardId,
-    role: CardMessageRole.assistant,
-    content: text,
-    now: now,
-    idGen: idGen,
-  );
 }

@@ -127,7 +127,7 @@ Future<ExportOutcome> exportToFile(
   /// 随包带走的 API Key（键名 = `ApiKeySlot.storageKey`）。
   ///
   /// 平台层总是传入本机全部 Key；空 map 表示本机没有配置。
-  Map<String, String>? secrets,
+  Map<String, String> secrets = const <String, String>{},
 }) async {
   final now = DateTime.now();
 

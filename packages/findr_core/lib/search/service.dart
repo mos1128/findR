@@ -11,6 +11,7 @@ library;
 
 import '../db/driver.dart';
 import '../db/repository.dart';
+import '../parse/json_schemas.dart';
 import '../parse/model_json.dart';
 import '../parse/outputs.dart';
 import '../parse/schema.dart';
@@ -89,6 +90,7 @@ Future<SearchResult> searchCards(SearchDeps deps, String query) async {
           system: system,
           parts: <Part>[TextPart(query)],
           temperature: 0.1,
+          jsonSchema: p2JsonSchema,
         ),
         cfg,
       );

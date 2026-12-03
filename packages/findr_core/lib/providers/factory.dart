@@ -22,12 +22,15 @@ final class AdapterOptions {
 }
 
 /// 设置项 + Key → 适配器可用的配置。
+///
+/// 未探测过结构化输出能力时传 `null`（纯提示词约束）；探测后会按探测到的协议档位下发。
 ProviderConfig toProviderConfig(LlmSettings llm, String? apiKey) => ProviderConfig(
   providerType: llm.providerType,
   baseUrl: llm.baseUrl,
   model: llm.model,
   apiKey: apiKey,
   userAgent: llm.userAgent,
+  structuredOutput: llm.capabilities?.structuredOutput,
 );
 
 ProviderConfig toAsrProviderConfig(AsrSettings asr, String? apiKey) => ProviderConfig(
@@ -38,12 +41,6 @@ ProviderConfig toAsrProviderConfig(AsrSettings asr, String? apiKey) => ProviderC
 );
 
 /// 按设置里的协议建主模型适配器。
-///
-/// ⚠️ **`switch` 必须带 `default`**：遇到 `gemini` / `fake`
-/// （类型上排除、但设置是 JSON 读出来的）会**返回 `undefined`**，然后在调用点
-/// `adapter.chat(...)` 崩成「undefined 不是函数」—— 一个没有信息量的错。
-/// Dart 的 switch 必须穷尽，这里干脆显式抛 [UnsupportedError]，
-/// 报错里带上协议名，让「哪个配置不对」一眼可辨。
 LlmProviderAdapter makeLlmAdapter(LlmSettings llm, [AdapterOptions opts = const AdapterOptions()]) {
   switch (llm.providerType) {
     case ProviderType.anthropic:
@@ -52,7 +49,6 @@ LlmProviderAdapter makeLlmAdapter(LlmSettings llm, [AdapterOptions opts = const 
       return OpenAICompatAdapter(client: opts.client, timeoutMs: opts.timeoutMs);
     case ProviderType.openaiResponses:
       return OpenAIResponsesAdapter(client: opts.client, timeoutMs: opts.timeoutMs);
-    case ProviderType.gemini:
     case ProviderType.fake:
       throw UnsupportedError('主模型不支持 ${llm.providerType.wire} 协议');
   }

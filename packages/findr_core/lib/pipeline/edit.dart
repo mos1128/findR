@@ -7,7 +7,9 @@
 /// 这正是把理解步骤从 [advanceCard] 里抽出来的原因。
 library;
 
+import '../db/driver.dart';
 import '../db/repository.dart';
+import '../parse/json_schemas.dart';
 import '../parse/model_json.dart';
 import '../parse/outputs.dart';
 import '../parse/schema.dart';
@@ -15,7 +17,125 @@ import '../prompts/overrides.dart';
 import '../prompts/render.dart';
 import '../providers/types.dart';
 import '../types.dart';
+import '../util/iso.dart';
 import 'capture.dart';
+
+/// 原始录入对应的首条用户消息文案（无文字时用媒体占位）。
+String originUserMessageText(MemoryCard card) {
+  final t = card.transcript?.trim() ?? '';
+  if (t.isNotEmpty) return t;
+  final imgCount = card.images?.length ?? 0;
+  final hasAudio = card.audioPath != null && card.audioPath!.isNotEmpty;
+  if (imgCount > 0 && hasAudio) return '（上传了 $imgCount 张照片与一段语音）';
+  if (imgCount > 0) return '（上传了 $imgCount 张照片）';
+  if (hasAudio) return '（录了一段语音）';
+  return '（原始记录）';
+}
+
+/// 初次整理结果的字段摘要（展示在首条助手气泡底部）。
+String? summarizeInitialCard(
+  MemoryCard card, {
+  List<Category> categories = const <Category>[],
+}) {
+  final parts = <String>[];
+  if (card.entity != null && card.entity!.trim().isNotEmpty) {
+    parts.add('名称 → ${card.entity!.trim()}');
+  }
+  if (card.categoryId != null) {
+    for (final c in categories) {
+      if (c.id == card.categoryId) {
+        parts.add('分类 → ${c.name}');
+        break;
+      }
+    }
+  }
+  if (card.pathNames != null && card.pathNames!.trim().isNotEmpty) {
+    parts.add('位置 → ${card.pathNames!.trim()}');
+  }
+  if (card.tags != null && card.tags!.isNotEmpty) {
+    parts.add('标签：${card.tags!.join('、')}');
+  }
+  if (card.steps != null && card.steps!.isNotEmpty) {
+    parts.add('${card.steps!.length} 个步骤');
+  }
+  if (parts.isEmpty) return null;
+  return '已整理：${parts.join(' · ')}';
+}
+
+/// 初次整理结果对应的助手回复正文：优先使用模型自然口语 `reply`（若还有未包含的追问则补在末尾），
+/// 否则退回到追问句或整理描述。
+String initialAssistantMessageContent(MemoryCard card, {String reply = ''}) {
+  final replyText = reply.trim();
+  final ask = card.ask?.trim() ?? '';
+  if (replyText.isNotEmpty) {
+    return (ask.isNotEmpty && !replyText.contains(ask)) ? '$replyText\n$ask' : replyText;
+  }
+  if (ask.isNotEmpty) return ask;
+  final desc = card.desc?.trim() ?? '';
+  if (desc.isNotEmpty) return desc;
+  return '已整理完成。';
+}
+
+/// 为卡片补写首轮「原始录入 → 初次整理结果」的一来一回记录（幂等：已有对话记录时不重复写入）。
+///
+/// 时间戳优先取 `card.createdAt`，确保即便在首次发对话之前已有手动修改的系统记录，
+/// 按时间排序后首轮问答依然排在最前面。
+void recordInitialCaptureExchange(
+  SqliteDriver db,
+  MemoryCard card,
+  DateTime fallbackNow, {
+  String reply = '',
+  String? reasoning,
+  ChatUsage? usage,
+  String Function() idGen = makeId,
+}) {
+  final existing = listCardMessages(db, card.id);
+  final hasDialog = existing.any((m) => m.role != CardMessageRole.system);
+  if (hasDialog) return;
+
+  final baseTime = DateTime.tryParse(card.createdAt) ?? fallbackNow;
+  final userTs = isoUtc(baseTime);
+  final assistantTs = isoUtc(baseTime.add(const Duration(milliseconds: 1)));
+  final userMsgId = idGen();
+  final rawAssistantId = idGen();
+  final assistantMsgId = rawAssistantId == userMsgId ? '${rawAssistantId}_reply' : rawAssistantId;
+
+  insertCardMessage(
+    db,
+    CardMessage(
+      id: userMsgId,
+      cardId: card.id,
+      role: CardMessageRole.user,
+      content: originUserMessageText(card),
+      createdAt: userTs,
+    ),
+  );
+
+  // 只要卡片已被解析过（active 或带 desc/ask/entity），把初次整理回执一起成对记下来
+  final hasResult =
+      card.status == CardStatus.active ||
+      (card.ask != null && card.ask!.trim().isNotEmpty) ||
+      (card.desc != null && card.desc!.trim().isNotEmpty) ||
+      (card.entity != null && card.entity!.trim().isNotEmpty);
+  if (hasResult) {
+    final trimmedReasoning = reasoning?.trim();
+    insertCardMessage(
+      db,
+      CardMessage(
+        id: assistantMsgId,
+        cardId: card.id,
+        role: CardMessageRole.assistant,
+        content: initialAssistantMessageContent(card, reply: reply),
+        summary: summarizeInitialCard(card, categories: listCategories(db)),
+        reasoning: (trimmedReasoning != null && trimmedReasoning.isNotEmpty)
+            ? trimmedReasoning
+            : null,
+        usage: usage,
+        createdAt: assistantTs,
+      ),
+    );
+  }
+}
 
 /// 把一次成功的理解结果落到卡片上（重新整理与补分析共用）。
 void _applyUnderstanding(
@@ -26,10 +146,21 @@ void _applyUnderstanding(
   bool recordAsk = true,
 }) {
   applyParseResult(deps.db, cardId, result.fields, now, idGen: deps.idGenerator);
-  if (recordAsk) {
-    ensureAskMessage(deps.db, cardId, result.fields.ask, now, idGen: deps.idGenerator);
-  }
   if (result.usedImages) setVisionAnalyzed(deps.db, cardId, true, now);
+  if (recordAsk) {
+    final latest = getCard(deps.db, cardId);
+    if (latest != null) {
+      recordInitialCaptureExchange(
+        deps.db,
+        latest,
+        now,
+        reply: result.reply,
+        reasoning: result.reasoning,
+        usage: result.usage,
+        idGen: deps.idGenerator,
+      );
+    }
+  }
 }
 
 AdvanceResult _toAdvanceResult(
@@ -107,12 +238,6 @@ String? summarizeCardChanges(
   return '已更新：${parts.join(' · ')}';
 }
 
-const String _cardChatExtraSystem = r'''补充对话模式：用户在原始录入之后通过多轮对话补充或修正了信息，也可能在卡片信息页手动改过字段。
-1. 请结合「原始记录」「当前卡片已整理字段」与「补充对话与修改记录」，输出更新后的完整 JSON 对象。
-2. 对话中未提及要改动的既有字段（尤其是用户手动确认过的位置、分类、标签、步骤）请尽量保持原样，不要随意清空或覆盖。
-3. 若仍有关键信息缺失（例如仍未说明物品放在哪），在 "ask" 里给一句简短口语追问；信息足够时 "ask" 必须返回空字符串。
-4. 可额外输出字符串字段 "reply"：用 1~2 句自然简洁的话回应用户（确认已更新的内容，或直接提出追问）。''';
-
 /// 补文字：把 `pending_transcript` 推进到 `pending` 并立刻跑一次理解。
 /// 需求 3.2 的兜底路径 —— 没有 ASR 时用户随时可以自己补一句。
 Future<AdvanceResult> submitTranscript(
@@ -141,8 +266,8 @@ Future<AdvanceResult> chatWithCard(
   }
 
   final nowStart = clock();
-  // 若卡片来自旧版本或历史未写入，先把待答追问补进对话时间线
-  ensureAskMessage(deps.db, cardId, beforeCard.ask, nowStart, idGen: deps.idGenerator);
+  // 若首轮尚未入对话表（如离线录入后直接点进对话），补齐原始录入消息
+  recordInitialCaptureExchange(deps.db, beforeCard, nowStart, idGen: deps.idGenerator);
   appendCardMessage(
     deps.db,
     cardId: cardId,
@@ -192,7 +317,6 @@ Future<AdvanceResult> chatWithCard(
     vision: needImages,
     userPromptOverride: userPrompt,
     knownQueryOverride: knownQuery,
-    extraSystem: _cardChatExtraSystem,
   );
 
   final nowDone = clock();
@@ -207,7 +331,7 @@ Future<AdvanceResult> chatWithCard(
         outcome: AdvanceOutcome.retry,
         error: error,
       );
-    case UnderstandingParsed(:final fields, :final reply, :final usage):
+    case UnderstandingParsed(:final fields, :final reply, :final reasoning, :final usage):
       _applyUnderstanding(deps, cardId, result, nowDone, recordAsk: false);
       final afterCard = getCard(deps.db, cardId)!;
       final summary = summarizeCardChanges(beforeCard, afterCard, categories: categories);
@@ -231,6 +355,8 @@ Future<AdvanceResult> chatWithCard(
         role: CardMessageRole.assistant,
         content: assistantContent,
         summary: summary,
+        reasoning: reasoning,
+        usage: usage,
         now: nowDone,
         idGen: deps.idGenerator,
       );
@@ -320,6 +446,7 @@ Future<RegenerateDescResult> regenerateDesc(AdvanceDeps deps, String cardId) asy
           TextPart(buildRegenerateDescUser(card, messages: listCardMessages(deps.db, cardId))),
         ],
         temperature: 0.1,
+        jsonSchema: p1JsonSchema,
       ),
       deps.cfg,
     );

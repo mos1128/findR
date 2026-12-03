@@ -1,15 +1,9 @@
-/// Anthropic Messages 协议适配器。
+/// Anthropic Messages 协议适配器（/v1/messages）。
 ///
-/// **认证头自动适配，用户不需要选**：
-/// - 默认发 `Authorization: Bearer` —— 官方文档现在的首选写法，网关也认这个；
-/// - **只有**收到 401 / 403（HTTP 层明确说「凭证不被接受」）才改用 `x-api-key` 重试一次。
-///   `x-api-key` 是官方标注的 legacy 兜底、仍受支持；留这一步只为兼容只认它的老端点。
-/// - 为什么不把两个头一起发：官方没有说明两者并存时用哪个，**不猜**。
-/// - 为什么只在 401/403 兜底：与「调用失败」和「能力不支持」必须分开判同源 ——
-///   其余错误一律不重试，别用它掩盖真实失败。
-///
-/// 兼容 ccg-gateway 等本地网关：网关按 UA 路由，需 userAgent 伪装 claude-cli。
-/// 只送文本与图片 —— 语音转写走专用 ASR（Anthropic 协议本身没有音频输入）。
+/// - 认证头统一发 `Authorization: Bearer`。
+/// - 非空 `system` 附带 `cache_control: {"type": "ephemeral"}` 以触发提示词前缀缓存。
+/// - 结构化输出按 `cfg.structuredOutput == StructuredOutputMode.jsonSchema` 附带 `output_config.format`。
+/// - 只送文本与图片 —— 语音转写走专用 ASR（Anthropic 协议本身没有音频输入）。
 library;
 
 import 'dart:convert';
@@ -55,60 +49,75 @@ final class AnthropicAdapter implements LlmProviderAdapter {
       }
     }
 
-    final baseHeaders = <String, String>{
+    final headers = <String, String>{
+      'authorization': 'Bearer ${cfg.apiKey ?? ''}',
       'content-type': 'application/json',
       'accept': 'application/json',
       'anthropic-version': _anthropicVersion,
     };
     final ua = cfg.userAgent;
-    if (ua != null && ua.isNotEmpty) baseHeaders['user-agent'] = ua;
-
-    final body = jsonEncode({
-      'model': cfg.model,
-      'max_tokens': req.maxTokens ?? 4096,
-      'temperature': req.temperature,
-      'system': req.system,
-      'messages': [
-        {'role': 'user', 'content': content},
-      ],
-    });
-
-    // ⚠️ 注意 `temperature` 与 OpenAI 那边不同：这里是**原样透传**（可为 null），
-    // 那边有 `?? 0.1` 的兜底。这个差异是有意的，别顺手"对齐"掉。
-    Future<http.StreamedResponse> send(Map<String, String> auth) {
-      final request = http.Request('POST', Uri.parse(url))
-        ..headers.addAll({...baseHeaders, ...auth})
-        ..body = body;
-      return _client.send(request);
-    }
+    if (ua != null && ua.isNotEmpty) headers['user-agent'] = ua;
 
     final timeoutMs = req.timeoutMs ?? _timeoutMs;
 
-    // 整个流程（含可能的第二次发送、含读体）共用一个超时
+    // ⚠️ 注意 `temperature` 与 OpenAI 那边不同：这里是**原样透传**（可为 null），
+    // 那边有 `?? 0.1` 的兜底。这个差异是有意的，别顺手"对齐"掉。
+    final Object systemPayload = req.system.isNotEmpty
+        ? <Map<String, Object?>>[
+            <String, Object?>{
+              'type': 'text',
+              'text': req.system,
+              'cache_control': const <String, Object?>{'type': 'ephemeral'},
+            },
+          ]
+        : '';
+    final bodyMap = <String, Object?>{
+      'model': cfg.model,
+      'max_tokens': req.maxTokens ?? 4096,
+      'temperature': req.temperature,
+      'system': systemPayload,
+      'messages': [
+        {'role': 'user', 'content': content},
+      ],
+    };
+    if (cfg.structuredOutput == StructuredOutputMode.jsonSchema && req.jsonSchema != null) {
+      bodyMap['output_config'] = <String, Object?>{
+        'format': <String, Object?>{
+          'type': 'json_schema',
+          'schema': req.jsonSchema!.schema,
+        },
+      };
+    }
+
     return withTimeout(timeoutMs, () async {
-      var res = await send({'authorization': 'Bearer ${cfg.apiKey ?? ''}'});
+      final request = http.Request('POST', Uri.parse(url))
+        ..headers.addAll(headers)
+        ..body = jsonEncode(bodyMap);
 
-      // 只有 HTTP 层明确拒绝凭证（401/403）才换 legacy 头发第二次；其余错误照原样抛出
-      if (res.statusCode == 401 || res.statusCode == 403) {
-        // 先把上一个响应体读完，别留下未消费的响应（这条路很少走到，成本可忽略）
-        await readAllTextSwallowing(res.stream);
-        res = await send({'x-api-key': cfg.apiKey ?? ''});
+      final okRes = await _client.send(request);
+      if (okRes.statusCode < 200 || okRes.statusCode >= 300) {
+        final errBody = await readAllTextSwallowing(okRes.stream);
+        throw httpStatusError(ProviderType.anthropic.wire, okRes.statusCode, errBody);
       }
 
-      if (res.statusCode < 200 || res.statusCode >= 300) {
-        final text = await readAllTextSwallowing(res.stream);
-        throw httpStatusError(ProviderType.anthropic.wire, res.statusCode, text);
-      }
-
-      final ctype = res.headers['content-type'] ?? '';
+      final ctype = okRes.headers['content-type'] ?? '';
       if (ctype.contains('text/event-stream')) {
-        return ChatResponse(
-          text: await readSseText(withStreamTimeout(res.stream, timeoutMs), anthropicDelta),
+        final acc = _AnthropicUsageAcc();
+        final sse = await readSseResult(
+          withStreamTimeout(okRes.stream, timeoutMs),
+          anthropicDelta,
+          extractReasoning: anthropicThinkingDelta,
+          onEvent: (event) {
+            final msg = asMap(event['message']);
+            if (msg != null) acc.apply(asMap(msg['usage']));
+            acc.apply(asMap(event['usage']));
+          },
         );
+        return ChatResponse(text: sse.text, reasoning: sse.reasoning, usage: acc.build());
       }
 
-      final data = decodeObject(await readAllText(res.stream));
-      // 正文可能是多个 text 块拼起来的（Anthropic 允许 content 是数组）
+      final data = decodeObject(await readAllText(okRes.stream));
+      // 正文与思考过程可能是多个内容块拼起来的（Anthropic 允许 content 是数组）
       final blocks = data?['content'];
       final text = blocks is List
           ? blocks
@@ -117,24 +126,50 @@ final class AnthropicAdapter implements LlmProviderAdapter {
                 .map((b) => b['text'] as String)
                 .join()
           : '';
-      final usage = asMap(data?['usage']);
-      final inputTokens = asInt(usage?['input_tokens']);
-      final outputTokens = asInt(usage?['output_tokens']);
-      final cacheRead = asInt(usage?['cache_read_input_tokens']) ?? 0;
-      final cacheWrite = asInt(usage?['cache_creation_input_tokens']) ?? 0;
-      final totalTokens = (inputTokens != null && outputTokens != null)
-          ? (inputTokens + outputTokens + cacheRead + cacheWrite)
-          : null;
+      final reasoningStr = blocks is List
+          ? blocks
+                .whereType<Map>()
+                .where((b) => b['type'] == 'thinking' && b['thinking'] is String)
+                .map((b) => b['thinking'] as String)
+                .join('\n')
+          : '';
+      final acc = _AnthropicUsageAcc()..apply(asMap(data?['usage']));
       return ChatResponse(
         text: text,
-        usage: usage == null
-            ? null
-            : ChatUsage(
-                inputTokens: inputTokens,
-                outputTokens: outputTokens,
-                totalTokens: totalTokens,
-              ),
+        reasoning: reasoningStr.isEmpty ? null : reasoningStr,
+        usage: acc.build(),
       );
     });
+  }
+}
+
+final class _AnthropicUsageAcc {
+  int? rawInput;
+  int? cacheRead;
+  int? cacheWrite;
+  int? output;
+
+  void apply(Map<String, Object?>? usage) {
+    if (usage == null) return;
+    rawInput = asInt(usage['input_tokens']) ?? rawInput;
+    cacheRead = asInt(usage['cache_read_input_tokens']) ?? cacheRead;
+    cacheWrite = asInt(usage['cache_creation_input_tokens']) ?? cacheWrite;
+    output = asInt(usage['output_tokens']) ?? output;
+  }
+
+  ChatUsage? build() {
+    if (rawInput == null && cacheRead == null && cacheWrite == null && output == null) {
+      return null;
+    }
+    final totalInput = (rawInput != null || cacheRead != null || cacheWrite != null)
+        ? ((rawInput ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0))
+        : null;
+    final total = (totalInput != null && output != null) ? (totalInput + output!) : null;
+    return ChatUsage(
+      inputTokens: totalInput,
+      outputTokens: output,
+      totalTokens: total,
+      cachedInputTokens: cacheRead,
+    );
   }
 }

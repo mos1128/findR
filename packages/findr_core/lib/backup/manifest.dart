@@ -10,6 +10,7 @@ library;
 import 'dart:convert' show jsonEncode;
 
 import '../db/driver.dart';
+import '../db/json.dart';
 import '../db/repository.dart';
 import '../db/settings.dart';
 import '../settings.dart';
@@ -427,10 +428,20 @@ void _mergeCardMessages(SqliteDriver db, List<CardMessage> incoming) {
     if (cardExists == null) continue;
     db
         .prepare(
-          'INSERT OR IGNORE INTO card_messages (id, card_id, role, content, meta, created_at) '
-          'VALUES (?, ?, ?, ?, ?, ?)',
+          'INSERT OR IGNORE INTO card_messages '
+          '(id, card_id, role, content, meta, reasoning, usage, created_at) '
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         )
-        .run(<Object?>[m.id, m.cardId, m.role.wire, m.content, m.summary, m.createdAt]);
+        .run(<Object?>[
+          m.id,
+          m.cardId,
+          m.role.wire,
+          m.content,
+          m.summary,
+          m.reasoning,
+          toJson(m.usage?.toJson()),
+          m.createdAt,
+        ]);
   }
 }
 

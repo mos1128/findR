@@ -48,6 +48,7 @@ export 'db/schema.dart';
 export 'db/settings.dart';
 export 'db/taxonomy.dart';
 export 'media/paths.dart';
+export 'parse/json_schemas.dart';
 export 'parse/model_json.dart';
 export 'parse/outputs.dart';
 export 'parse/schema.dart';

@@ -55,40 +55,43 @@ String _seedCard({
   String transcript = '布洛芬和感冒药放在一起的',
   String? pathNames = '衣帽间/白色抽屉盒/第二层',
   String? ask,
+  bool withInitialMessages = true,
 }) {
   final db = openAndMigrateDb();
   final id = makeId();
-  final now = isoUtc(DateTime.now());
-  insertCard(
-    db,
-    MemoryCard(
-      id: id,
-      status: CardStatus.active,
-      needsOrganize: false,
-      categoryId: null,
-      entity: entity,
-      pathIds: pathNames == null ? null : <String>['loc1'],
-      pathNames: pathNames,
-      steps: null,
-      transcript: transcript,
-      desc: '$entity放在${pathNames ?? "未指定位置"}。',
-      images: null,
-      audioPath: null,
-      visionAnalyzed: null,
-      visionRequested: null,
-      tags: const <String>['药品'],
-      confidence: 0.9,
-      ask: ask,
-      pathSuggestion: null,
-      pathMatched: true,
-      source: SourceKind.text,
-      retryCount: 0,
-      nextRetryAt: null,
-      lastError: null,
-      createdAt: now,
-      updatedAt: now,
-    ),
+  final now = DateTime.now();
+  final isoNow = isoUtc(now);
+  final card = MemoryCard(
+    id: id,
+    status: CardStatus.active,
+    needsOrganize: false,
+    categoryId: null,
+    entity: entity,
+    pathIds: pathNames == null ? null : <String>['loc1'],
+    pathNames: pathNames,
+    steps: null,
+    transcript: transcript,
+    desc: '$entity放在${pathNames ?? "未指定位置"}。',
+    images: null,
+    audioPath: null,
+    visionAnalyzed: null,
+    visionRequested: null,
+    tags: const <String>['药品'],
+    confidence: 0.9,
+    ask: ask,
+    pathSuggestion: null,
+    pathMatched: true,
+    source: SourceKind.text,
+    retryCount: 0,
+    nextRetryAt: null,
+    lastError: null,
+    createdAt: isoNow,
+    updatedAt: isoNow,
   );
+  insertCard(db, card);
+  if (withInitialMessages) {
+    recordInitialCaptureExchange(db, card, now);
+  }
   db.close();
   return id;
 }
@@ -106,7 +109,7 @@ void main() {
     } catch (_) {}
   });
 
-  testWidgets('取消顶部重复原文块，清除位置与位置标题同行右侧，手动修改记入补充对话', (tester) async {
+  testWidgets('取消顶部重复原文块与重生成按钮，改完点右上角对勾弹出底部重新整理条，对话页呈一来一回', (tester) async {
     final id = _seedCard();
     await _pumpDetail(tester, id);
 
@@ -114,8 +117,13 @@ void main() {
     expect(find.text('卡片信息'), findsOneWidget);
     expect(find.text('补充对话'), findsOneWidget);
 
-    // 顶部「原文」重复区块已移除
+    // 顶部「原文」重复区块和常驻「重新生成卡片描述」按钮均已移除
     expect(find.text('原文'), findsNothing);
+    expect(find.text('根据修改重新生成卡片描述'), findsNothing);
+    expect(find.text('重新生成卡片描述'), findsNothing);
+
+    // 未修改时右上角「保存修改」对勾不显示
+    expect(find.byTooltip('保存修改'), findsNothing);
 
     // 「位置」与「清除位置」位于同一行，且「清除位置」在右侧
     final titleRect = tester.getRect(find.text('位置'));
@@ -123,18 +131,28 @@ void main() {
     expect((titleRect.center.dy - clearRect.center.dy).abs(), lessThan(8));
     expect(clearRect.left, greaterThan(titleRect.left));
 
-    // 点击清除位置 → 立即生效并在对话流记一条系统变更（不调 AI）
+    // 点击清除位置 → 右上角对勾出现，对话流记一条系统变更（不调 AI）
     await tester.tap(find.text('清除位置'));
     await _settle(tester);
     expect(find.text('暂未指定位置'), findsOneWidget);
+    expect(find.byTooltip('保存修改'), findsOneWidget);
 
-    // 切换到「补充对话」Tab，能看到系统变更记录
+    // 点击右上角对勾 → 留在本页并弹出底部「重新整理」操作条
+    await tester.tap(find.byTooltip('保存修改'));
+    await _settle(tester);
+    expect(find.byTooltip('保存修改'), findsNothing);
+    expect(find.text('已保存修改，可按新内容重新整理'), findsOneWidget);
+    expect(find.text('重新整理'), findsOneWidget);
+
+    // 切换到「补充对话」Tab：原始录入 + 初次整理回复呈一来一回，外加手动修改系统记录
     await tester.tap(find.text('补充对话'));
     await _settle(tester);
+    expect(find.text('布洛芬和感冒药放在一起的'), findsOneWidget);
+    expect(find.textContaining('布洛芬放在'), findsOneWidget);
     expect(find.textContaining('手动修改了位置：已清除'), findsOneWidget);
   });
 
-  testWidgets('有待确认追问时点击顶部提示条可直达补充对话并展示问题气泡', (tester) async {
+  testWidgets('有待确认追问时点击顶部提示条可直达补充对话并展示首轮一来一回气泡', (tester) async {
     final id = _seedCard(pathNames: null, ask: '请问放在哪个房间？');
     await _pumpDetail(tester, id);
 
@@ -142,8 +160,47 @@ void main() {
     await tester.tap(find.text('去补充'));
     await _settle(tester);
 
-    // 对话 Tab 内可以看到原始记录与助手追问气泡
-    expect(find.text('原始记录'), findsOneWidget);
+    // 对话 Tab 内以一来一回气泡展示原始记录与助手追问
+    expect(find.text('布洛芬和感冒药放在一起的'), findsOneWidget);
     expect(find.text('请问放在哪个房间？'), findsOneWidget);
+  });
+
+  testWidgets('助手消息包含思考过程时默认折叠，点击「思考过程」后展开', (tester) async {
+    final id = _seedCard(withInitialMessages: false);
+    final db = openAndMigrateDb();
+    appendCardMessage(
+      db,
+      cardId: id,
+      role: CardMessageRole.user,
+      content: '布洛芬和感冒药放在一起的',
+      now: DateTime.now(),
+    );
+    appendCardMessage(
+      db,
+      cardId: id,
+      role: CardMessageRole.assistant,
+      content: '记好了，已归到衣帽间白色抽屉盒第二层。',
+      reasoning: '先匹配已知条目「感冒药」的位置，复用衣帽间/白色抽屉盒/第二层。',
+      usage: const ChatUsage(
+        inputTokens: 1200,
+        outputTokens: 180,
+        totalTokens: 1380,
+        cachedInputTokens: 900,
+      ),
+      now: DateTime.now().add(const Duration(milliseconds: 10)),
+    );
+    db.close();
+
+    await _pumpDetail(tester, id, initialTab: 1);
+
+    expect(find.text('思考过程'), findsOneWidget);
+    expect(find.textContaining('先匹配已知条目'), findsNothing);
+    expect(find.text('1200'), findsOneWidget);
+    expect(find.text('180'), findsOneWidget);
+    expect(find.text('75%'), findsOneWidget);
+
+    await tester.tap(find.text('思考过程'));
+    await _settle(tester);
+    expect(find.textContaining('先匹配已知条目'), findsOneWidget);
   });
 }

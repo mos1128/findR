@@ -71,60 +71,102 @@ final class OpenAICompatAdapter implements LlmProviderAdapter {
     }
 
     final timeoutMs = req.timeoutMs ?? _timeoutMs;
-    final request = http.Request('POST', Uri.parse(url))
-      ..headers.addAll({
-        ..._authHeaders(cfg),
-        'content-type': 'application/json',
-        'accept': 'application/json',
-      })
-      ..body = jsonEncode({
-        'model': cfg.model,
-        'temperature': req.temperature ?? 0.1,
-        'max_tokens': req.maxTokens ?? 4096,
-        'messages': [
-          {'role': 'system', 'content': req.system},
-          {'role': 'user', 'content': content},
-        ],
-      });
+    final bodyMap = <String, Object?>{
+      'model': cfg.model,
+      'temperature': req.temperature ?? 0.1,
+      'max_tokens': req.maxTokens ?? 4096,
+      'messages': [
+        {'role': 'system', 'content': req.system},
+        {'role': 'user', 'content': content},
+      ],
+    };
+    final format = _chatResponseFormat(cfg.structuredOutput, req.jsonSchema);
+    if (format != null) bodyMap['response_format'] = format;
 
     return withTimeout(timeoutMs, () async {
-      final res = await _client.send(request);
-      if (res.statusCode < 200 || res.statusCode >= 300) {
-        final text = await readAllTextSwallowing(res.stream);
-        throw httpStatusError(ProviderType.openaiCompat.wire, res.statusCode, text);
+      final request = http.Request('POST', Uri.parse(url))
+        ..headers.addAll({
+          ..._authHeaders(cfg),
+          'content-type': 'application/json',
+          'accept': 'application/json',
+        })
+        ..body = jsonEncode(bodyMap);
+
+      final okRes = await _client.send(request);
+      if (okRes.statusCode < 200 || okRes.statusCode >= 300) {
+        final errBody = await readAllTextSwallowing(okRes.stream);
+        throw httpStatusError(ProviderType.openaiCompat.wire, okRes.statusCode, errBody);
       }
 
       // 网关常强制流式返回：content-type 说了是 SSE 就得按 SSE 读，
       // 否则 `jsonDecode` 会在一堆 `data: {...}` 行上直接失败。
-      final ctype = res.headers['content-type'] ?? '';
+      final ctype = okRes.headers['content-type'] ?? '';
       if (ctype.contains('text/event-stream')) {
-        return ChatResponse(text: await _readSseText(res.stream, openaiDelta, timeoutMs));
+        ChatUsage? sseUsage;
+        final sse = await readSseResult(
+          withStreamTimeout(okRes.stream, timeoutMs),
+          openaiDelta,
+          extractReasoning: openaiReasoningDelta,
+          onEvent: (event) {
+            final parsed = _parseOpenAiUsage(asMap(event['usage']));
+            if (parsed != null) sseUsage = parsed;
+          },
+        );
+        return ChatResponse(text: sse.text, reasoning: sse.reasoning, usage: sseUsage);
       }
 
-      final data = decodeObject(await readAllText(res.stream));
+      final data = decodeObject(await readAllText(okRes.stream));
       final message = asMap(asMap(_firstOrNull(data?['choices']))?['message']);
-      final usage = asMap(data?['usage']);
       final contentText = message?['content'];
       final reasoningText = message?['reasoning_content'];
       return ChatResponse(
         text: contentText is String ? contentText : '',
         reasoning: reasoningText is String ? reasoningText : null,
-        usage: usage == null
-            ? null
-            : ChatUsage(
-                inputTokens: asInt(usage['prompt_tokens']),
-                outputTokens: asInt(usage['completion_tokens']),
-                totalTokens: asInt(usage['total_tokens']),
-              ),
+        usage: _parseOpenAiUsage(asMap(data?['usage'])),
       );
     });
   }
 }
 
-Object? _firstOrNull(Object? list) => list is List && list.isNotEmpty ? list[0] : null;
+ChatUsage? _parseOpenAiUsage(Map<String, Object?>? usage) {
+  if (usage == null) return null;
+  final promptDetails = asMap(usage['prompt_tokens_details']);
+  final cachedTokens =
+      asInt(promptDetails?['cached_tokens']) ?? asInt(usage['prompt_cache_hit_tokens']);
+  final inputTokens = asInt(usage['prompt_tokens']);
+  final outputTokens = asInt(usage['completion_tokens']);
+  final totalTokens = asInt(usage['total_tokens']);
+  if (inputTokens == null &&
+      outputTokens == null &&
+      totalTokens == null &&
+      cachedTokens == null) {
+    return null;
+  }
+  return ChatUsage(
+    inputTokens: inputTokens,
+    outputTokens: outputTokens,
+    totalTokens: totalTokens,
+    cachedInputTokens: cachedTokens,
+  );
+}
 
-Future<String> _readSseText(Stream<List<int>> body, SseDeltaExtractor extract, int timeoutMs) =>
-    readSseText(withStreamTimeout(body, timeoutMs), extract);
+Map<String, Object?>? _chatResponseFormat(StructuredOutputMode? mode, JsonSchemaSpec? spec) {
+  if (spec == null || mode == null) return null;
+  return switch (mode) {
+    StructuredOutputMode.jsonSchema => <String, Object?>{
+      'type': 'json_schema',
+      'json_schema': <String, Object?>{
+        'name': spec.name,
+        'strict': true,
+        'schema': spec.schema,
+      },
+    },
+    StructuredOutputMode.jsonObject => const <String, Object?>{'type': 'json_object'},
+    StructuredOutputMode.none => null,
+  };
+}
+
+Object? _firstOrNull(Object? list) => list is List && list.isNotEmpty ? list[0] : null;
 
 // ─────────────────────────────────────────────────────────────
 // ASR：/v1/audio/transcriptions

@@ -335,8 +335,8 @@ void main() {
       expect(settings.containsKey('llm'), isTrue);
       expect(settings.containsKey('tracking_id'), isTrue);
       expect(jsonEncode(settings['tracking_id']), contains('CANARY-TRACKING'));
-      // 真正的 API Key 走 `apiKeys` 单独通道，不从 settings 走。
-      expect(manifest.containsKey('apiKeys'), isFalse);
+      // 真正的 API Key 走 `apiKeys` 单独通道，不从 settings 走；未传 secrets 时为空对象。
+      expect(manifest['apiKeys'], isEmpty);
     });
 
     test('库里引用了但磁盘上已不存在的媒体：不阻断导出，但要如实报告', () async {
@@ -350,25 +350,22 @@ void main() {
 
   // ─────────────────────────────────────────────────────────────
   // 备份：随包带走 API Key
-  //
-  // 这一组钉的是「通道本身的开关」：**默认不带，只有调用方显式传了才带**。
-  // 界面上那个「带上 Key」的勾选框，靠的就是这里。
   // ─────────────────────────────────────────────────────────────
 
   group('备份：随包带走 API Key', () {
     const llmKey = 'findr.llm.apiKey';
     const asrKey = 'findr.asr.apiKey';
 
-    test('不传 secrets 时，manifest 里压根没有 apiKeys 键；导入返回 null', () async {
+    test('不传 secrets 时，manifest 的 apiKeys 为空对象；导入返回空 map', () async {
       final src = sourceSide();
       final exported = await exportBackup(src.deps, now: at);
-      expect(rawManifestOf(exported.bytes).containsKey('apiKeys'), isFalse);
+      expect(rawManifestOf(exported.bytes)['apiKeys'], isEmpty);
 
       final res = await importBackup(targetSide().deps, exported.bytes);
-      expect(res.apiKeys, isNull);
+      expect(res.apiKeys, isEmpty);
     });
 
-    test('传了 secrets 才会进包，且导入能原样取回', () async {
+    test('传了 secrets 会进包，且导入能原样取回', () async {
       final src = sourceSide();
       final exported = await exportBackup(
         src.deps,
@@ -393,34 +390,15 @@ void main() {
       expect(containsBytes(exported.bytes, utf8Encode('sk-PLAINTEXT-CANARY')), isTrue);
     });
 
-    test('老包没有 apiKeys 键：导入照常成功，只是不带 Key', () async {
-      final base = <String, Object?>{
-        'format': 'findrpack',
-        'formatVersion': 1,
-        'schemaVersion': currentSchemaVersion(sourceSide().deps.db),
-        'exportedAt': isoUtc(at),
-        'cards': <Object?>[],
-        'categories': <Object?>[],
-        'locations': <Object?>[],
-        'aliases': <Object?>[],
-        'settings': <String, Object?>{},
-        'media': <Object?>[],
-      };
-      final m = validateManifest(base);
-      expect(m.apiKeys, isNull);
-    });
-
     test('core 不自己读 Key：只搬调用方给的，多一把少一把都不会自作主张', () async {
       final src = sourceSide();
       final exported = await exportBackup(
         src.deps,
         now: at,
-        secrets: <String, String>{}, // 显式给空 = 带了这个字段，但一把都没有
+        secrets: <String, String>{},
       );
-      // 空 map 也写进 JSON ⇒ 导入侧拿到空 map（不是 null），语义是「带了但一把都没有」
       expect(rawManifestOf(exported.bytes)['apiKeys'], isEmpty);
       final res = await importBackup(targetSide().deps, exported.bytes);
-      expect(res.apiKeys, isNotNull);
       expect(res.apiKeys, isEmpty);
     });
   });
@@ -750,6 +728,13 @@ void main() {
         cardId: 'c1',
         role: CardMessageRole.assistant,
         content: '放在哪个房间？',
+        reasoning: '原文未提及房间位置，需要补问一次。',
+        usage: const ChatUsage(
+          inputTokens: 1000,
+          outputTokens: 120,
+          totalTokens: 1120,
+          cachedInputTokens: 750,
+        ),
         now: DateTime.utc(2026, 11, 1, 10),
       );
       appendCardMessage(
@@ -771,6 +756,11 @@ void main() {
       final restored = listCardMessages(dst, 'c1');
       expect(restored, hasLength(2));
       expect(restored.first.role, CardMessageRole.assistant);
+      expect(restored.first.reasoning, '原文未提及房间位置，需要补问一次。');
+      expect(restored.first.usage?.inputTokens, 1000);
+      expect(restored.first.usage?.outputTokens, 120);
+      expect(restored.first.usage?.cachedInputTokens, 750);
+      expect(restored.first.usage?.cacheHitRate, closeTo(0.75, 0.001));
       expect(restored.last.content, '衣帽间白色抽屉盒');
 
       // 再次导入保持幂等

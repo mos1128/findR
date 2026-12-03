@@ -57,6 +57,8 @@ final class CapabilityCache {
     this.text,
     this.textDetail,
     this.visionStatus,
+    this.structuredOutput,
+    this.structuredOutputDetail,
   });
 
   /// 纯文本连通性：跑通就说明「地址 / Key / 模型名」这几样没配错，
@@ -69,6 +71,10 @@ final class CapabilityCache {
 
   /// 图片能力的完整结论，用来在 UI 上区分「不支持」与「没测出来」。
   final CapabilityStatus? visionStatus;
+
+  /// 协议级结构化输出支持档位（`json_schema` / `json_object` / `none`）；旧缓存为 null。
+  final StructuredOutputMode? structuredOutput;
+  final String? structuredOutputDetail;
 
   /// ⚠️ **写它的人必须用 `util/iso.dart` 的 `isoUtc()`** ——
   /// 与库里其余时间列同口径。
@@ -83,6 +89,8 @@ final class CapabilityCache {
     'vision': vision,
     'visionDetail': visionDetail,
     if (visionStatus != null) 'visionStatus': visionStatus!.wire,
+    if (structuredOutput != null) 'structuredOutput': structuredOutput!.wire,
+    if (structuredOutputDetail != null) 'structuredOutputDetail': structuredOutputDetail,
     'probedAt': probedAt,
     'probedModel': probedModel,
   };
@@ -106,14 +114,15 @@ final class CapabilityCache {
       text: map['text'] is bool ? map['text'] as bool : null,
       textDetail: map['textDetail'] is String ? map['textDetail'] as String : null,
       visionStatus: CapabilityStatus.fromWire(map['visionStatus']),
+      structuredOutput: StructuredOutputMode.fromWire(map['structuredOutput']),
+      structuredOutputDetail: map['structuredOutputDetail'] is String
+          ? map['structuredOutputDetail'] as String
+          : null,
     );
   }
 }
 
 /// 主 LLM 的配置。
-///
-/// 认证头由适配器自动适配，不是可配项（见 `providers/types.dart`）。
-/// 老安装里存的 `authStyle` 键会留在 JSON 里但**被忽略**，无需迁移、不影响覆盖安装。
 final class LlmSettings {
   const LlmSettings({
     required this.providerType,
@@ -123,9 +132,7 @@ final class LlmSettings {
     this.capabilities,
   });
 
-  /// 取值只有 `'Anthropic'` / `'OpenAI Chat'` 两种情况（`ProviderType.wire` 就是这两个词）。
-  /// Dart 侧直接复用 [ProviderType]，由 `makeLlmAdapter` 在运行时挡掉 gemini/fake
-  /// —— 类型层面的收窄在 Dart 里要再建一个枚举，不值那个复杂度。
+  /// 取值支持 `Anthropic` / `OpenAI Chat` / `OpenAI Response`（`ProviderType.wire`）。
   final ProviderType providerType;
 
   final String? baseUrl;

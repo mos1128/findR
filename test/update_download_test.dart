@@ -29,7 +29,7 @@ const _magic = <int>[0x50, 0x4B, 0x03, 0x04];
 /// 一份「像 APK」的字节：ZIP 魔数打头，后面填到 [size]。
 List<int> _fakeApk(int size) => <int>[..._magic, ...List<int>.filled(size - _magic.length, 0x2A)];
 
-const _tag = 'v0.2.0+3';
+const _tag = 'v0.2.0';
 
 UpdateInfo _info(String tag) {
   final parsed = parseVersionTag(tag)!;
@@ -253,8 +253,8 @@ void main() {
     });
 
     test('清理：只留当前 tag，旧版本的成品与半成品都删掉', () async {
-      apkFileFor('v0.1.0+1').writeAsBytesSync(_fakeApk(8));
-      apkPartFileFor('v0.1.0+1').writeAsBytesSync(<int>[..._magic, 1]);
+      apkFileFor('v0.1.0').writeAsBytesSync(_fakeApk(8));
+      apkPartFileFor('v0.1.0').writeAsBytesSync(<int>[..._magic, 1]);
       apkFileFor(_tag).writeAsBytesSync(_fakeApk(8)); // 本 tag 的旧成品会先被清掉再重下
 
       final body = _fakeApk(20);
@@ -262,8 +262,8 @@ void main() {
       final outcome = await downloadApkToFile(url: _gitee.url, tag: _tag, client: client);
 
       expect(outcome, isA<DownloadDone>());
-      expect(apkFileFor('v0.1.0+1').existsSync(), isFalse);
-      expect(apkPartFileFor('v0.1.0+1').existsSync(), isFalse);
+      expect(apkFileFor('v0.1.0').existsSync(), isFalse);
+      expect(apkPartFileFor('v0.1.0').existsSync(), isFalse);
       expect(apkFileFor(_tag).readAsBytesSync(), body);
     });
   });

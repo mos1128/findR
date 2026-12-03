@@ -24,7 +24,8 @@ void main() {
       expect(s, contains('主卧/衣柜'));
       expect(s, contains('输出 schema（字段名与类型不得改动）'));
       expect(s, contains('desc 写作规范'));
-      expect(s, contains('ask 规则'));
+      expect(s, contains('追问与回复规则'));
+      expect(s, contains('"reply"'));
       expect(s, contains('备用手电筒')); // fewshot
       expect(s, isNot(contains('{{locations}}'))); // 占位符必须被吃掉
       expect(s, isNot(contains('{{categories}}')));

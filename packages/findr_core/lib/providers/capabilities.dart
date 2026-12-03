@@ -6,6 +6,8 @@
 /// 只会给用户多一句看不懂的结论、多一次请求。**语音转写请直接探测 ASR 槽。**
 library;
 
+import '../parse/json_schemas.dart';
+import '../parse/model_json.dart';
 import 'samples.dart';
 import 'transport.dart';
 import 'types.dart';
@@ -204,6 +206,62 @@ Future<CapabilityResult> probeCapability(
   }
 }
 
+/// 探测端点支持的协议级结构化输出最高档位：
+/// - 先试 `json_schema`（OpenAI Chat / Responses / Anthropic 均支持各自标准字段）；
+/// - 不支持时，OpenAI Chat / Responses 再试 `json_object`；
+/// - 都不支持则退回 `none`（纯提示词约束）。
+Future<({StructuredOutputMode mode, String detail})> probeStructuredOutput(
+  LlmProviderAdapter adapter,
+  ProviderConfig cfg,
+) async {
+  Future<({bool ok, String? err})> tryMode(StructuredOutputMode mode) async {
+    try {
+      final res = await adapter.chat(
+        ChatRequest(
+          system: '这是一次结构化输出能力探测，请只返回合法 JSON 对象 {"ok": true}。',
+          parts: const <Part>[TextPart('请返回 JSON：{"ok": true}')],
+          temperature: 0,
+          maxTokens: probeMaxTokens,
+          timeoutMs: 60000,
+          jsonSchema: probeJsonSchema,
+        ),
+        cfg.withStructuredOutput(mode),
+      );
+      final text = res.text.trim();
+      if (text.isEmpty) {
+        // 请求已被服务端接受（HTTP 200），但思考耗尽了预算 —— 不应误判为协议不支持
+        final reasoning = (res.reasoning ?? '').trim();
+        return (ok: reasoning.isNotEmpty, err: null);
+      }
+      final parsed = parseModelJson<bool>(
+        text,
+        (obj) => obj is Map && obj['ok'] is bool ? obj['ok'] as bool : null,
+      );
+      return (ok: parsed is ParseOk<bool>, err: null);
+    } catch (e) {
+      if (e is HttpStatusException) {
+        return (ok: false, err: 'HTTP ${e.status}');
+      }
+      return (ok: false, err: e.toString());
+    }
+  }
+
+  final schemaTry = await tryMode(StructuredOutputMode.jsonSchema);
+  if (schemaTry.ok) {
+    return (mode: StructuredOutputMode.jsonSchema, detail: '严格 JSON Schema');
+  }
+
+  // Anthropic Messages 协议没有 json_object 档位，只支持 json_schema
+  if (cfg.providerType != ProviderType.anthropic) {
+    final objTry = await tryMode(StructuredOutputMode.jsonObject);
+    if (objTry.ok) {
+      return (mode: StructuredOutputMode.jsonObject, detail: 'JSON 模式');
+    }
+  }
+
+  return (mode: StructuredOutputMode.none, detail: '不支持，将使用提示词约束');
+}
+
 /// 给 UI 用的完整结论，让用户能分清「不支持」与「没测出来」。
 final class ProbedCapabilities {
   const ProbedCapabilities({
@@ -212,6 +270,8 @@ final class ProbedCapabilities {
     required this.vision,
     required this.visionDetail,
     required this.visionStatus,
+    this.structuredOutput = StructuredOutputMode.none,
+    this.structuredOutputDetail = '未测',
   });
 
   /// 配置连通性：纯文本能否跑通。false ⇒ 是配置/网络问题，与能力无关。
@@ -224,6 +284,10 @@ final class ProbedCapabilities {
 
   /// 给 UI 用的完整结论，让用户能分清「不支持」与「没测出来」。
   final CapabilityStatus visionStatus;
+
+  /// 协议级结构化输出档位（`json_schema` / `json_object` / `none`）。
+  final StructuredOutputMode structuredOutput;
+  final String structuredOutputDetail;
 }
 
 Future<ProbedCapabilities> probeLlm(LlmProviderAdapter adapter, ProviderConfig cfg) async {
@@ -238,10 +302,13 @@ Future<ProbedCapabilities> probeLlm(LlmProviderAdapter adapter, ProviderConfig c
       vision: false,
       visionDetail: '未测（配置本身就没通过：${text.detail}）',
       visionStatus: CapabilityStatus.error,
+      structuredOutput: StructuredOutputMode.none,
+      structuredOutputDetail: '未测（配置本身未通过）',
     );
   }
 
   final vision = await probeCapability(adapter, cfg, CapabilityKind.vision);
+  final structured = await probeStructuredOutput(adapter, cfg);
   return ProbedCapabilities(
     text: true,
     textDetail: text.status == CapabilityStatus.ok ? text.detail : '${text.detail}（地址与 Key 是通的）',
@@ -252,5 +319,7 @@ Future<ProbedCapabilities> probeLlm(LlmProviderAdapter adapter, ProviderConfig c
     vision: vision.status != CapabilityStatus.unsupported,
     visionDetail: vision.detail,
     visionStatus: vision.status,
+    structuredOutput: structured.mode,
+    structuredOutputDetail: structured.detail,
   );
 }
