@@ -302,7 +302,7 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
         padding: const EdgeInsets.symmetric(vertical: Spacing.two),
         child: Image.asset('assets/branding/icon.png', width: 48, height: 48),
       ),
-      applicationLegalese: 'MIT License · Copyright © 2026 mos',
+      applicationLegalese: 'GNU AGPL-3.0 · Copyright © 2026 mos',
     );
   }
 

@@ -5,7 +5,7 @@
 [![Flutter](https://img.shields.io/badge/Flutter-3.47.5-blue.svg)](https://flutter.dev/)
 [![Dart](https://img.shields.io/badge/Dart-3.13.4-0175C2.svg)](https://dart.dev/)
 [![SQLite](https://img.shields.io/badge/SQLite-FTS5%20%2B%20trigram-003B57.svg)](https://www.sqlite.org/)
-[![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
 Findr 是一款帮你记**东西放哪了**、**临时待办**和**复杂操作步骤**的 Android 记忆助手。
 
@@ -90,4 +90,4 @@ flutter analyze && flutter test
 
 ## 开源协议
 
-本项目基于 [MIT License](LICENSE) 开源。
+本项目基于 [GNU AGPL-3.0](LICENSE) 开源：个人可免费使用、学习与修改；任何对外分发或基于本项目提供网络服务的修改版本均须以相同协议开源全部源码并保留原作者署名。

@@ -5,7 +5,7 @@
 [![Flutter](https://img.shields.io/badge/Flutter-3.47.5-blue.svg)](https://flutter.dev/)
 [![Dart](https://img.shields.io/badge/Dart-3.13.4-0175C2.svg)](https://dart.dev/)
 [![SQLite](https://img.shields.io/badge/SQLite-FTS5%20%2B%20trigram-003B57.svg)](https://www.sqlite.org/)
-[![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
 Findr is an Android memory assistant for the low-frequency things you always forget: **where items are stored**, **ad-hoc reminders**, and **multi-step procedures**.
 
@@ -90,4 +90,4 @@ flutter analyze && flutter test
 
 ## License
 
-Released under the [MIT License](LICENSE).
+Released under the [GNU AGPL-3.0 License](LICENSE). Any modified version distributed to others or offered as a network service must also disclose its source code under the same license and retain original attribution.
