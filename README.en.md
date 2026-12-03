@@ -13,22 +13,25 @@ Snap a photo or speak a note, and Findr organizes the rest—sorting categories,
 
 ## Feature Overview
 
-![Quick Capture & Auto-Structuring](docs/images/01-capture-stream.jpg)
+![Quick Capture & Location Reuse](docs/images/01-capture-stream.jpg)
 
-![Plain-Language Search & Highlights](docs/images/02-locate-search.jpg)
+![Card Detail & Multi-Turn Follow-up Chat](docs/images/02-card-chat.jpg)
 
-![L3 Full-Library Advice](docs/images/03-l3-advice.jpg)
+![Plain-Language Search & Highlights](docs/images/03-locate-search.jpg)
 
-![Local-First & Open-Source BYOK](docs/images/04-local-open-source.jpg)
+![L3 Full-Library Advice](docs/images/04-l3-advice.jpg)
+
+![Local-First & Open-Source BYOK](docs/images/05-local-open-source.jpg)
 
 ## Features
 
 - **Capture with Photos, Voice, and Text**: Mix camera/burst photos, gallery images, voice memos, typed notes, and plain-text files (`txt / md / markdown / json / csv / tsv / log / yaml / yml`, up to 20,000 chars per file), or share directly from other apps into Findr.
+- **Automatic Location Reuse**: Once an item's location is recorded, simply say "my passport is kept with my ID card" and Findr automatically resolves and reuses the existing location hierarchy.
 - **Capture Anytime, Even Offline**: Notes and media are saved to your device immediately and processed automatically once you are back online. Vision analysis can be turned off per capture to save tokens and triggered later in one tap.
 - **On-Device Offline Speech Recognition**: Built-in SenseVoice transcription works offline on your phone without an API key, alongside optional cloud ASR support.
+- **Two-Tab Card Detail & Multi-Turn Chat**: Every capture starts a clean Q&A timeline where follow-ups refine details without mutating your original note, with collapsible model reasoning, per-turn token/cache stats, and one-tap reorganization after manual edits.
 - **Find Items or Ask for Advice**: Ask "Where is my passport?" for fast on-device search with automatic fallback and a summarized answer; ask "What should I pack?" to have the model review your library and group items into *Essential / Situational / Missing*.
-- **Automatic Organization, Fully Editable**: Extracts items, categories, hierarchical locations (*Room -> Furniture -> Container*), and step checklists. Missing details can be clarified via multi-turn follow-up chat in the card detail view, with collapsible model reasoning and per-turn token/cache stats; categories, locations, and all four prompts can be customized.
-- **No Accounts, Bring Your Own Model**: No sign-up, no hosted backend, and no subscriptions. Supports Anthropic, OpenAI Chat Completions, and OpenAI Responses protocols (DeepSeek, Qwen, Kimi, OpenAI, Anthropic, etc.), with one-tap probing for connectivity, vision, and protocol-level structured outputs; keys stay in the system keystore.
+- **No Accounts, Bring Your Own Model**: No sign-up, no hosted backend, and no subscriptions. Supports Anthropic, OpenAI Chat Completions, and OpenAI Responses protocols (DeepSeek, Qwen, Kimi, OpenAI, Anthropic, etc.), with unified *Probe & Save* detection for connectivity, vision, and protocol-level structured outputs; keys stay in the system keystore.
 - **One-Tap Backup & Archiving**: Export or import complete `.findrpack` backups (incremental merge or full restore, including media and model settings), plus archiving and batch management.
 - **In-App Updates**: Check and install updates from GitHub or Gitee, with customizable GitHub mirror acceleration and automatic fallback.
 
