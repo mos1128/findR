@@ -83,8 +83,10 @@ void main() {
   testWidgets('主模型点击「检测并保存」通过：同时保存 Key、配置与结构化输出探测缓存', (tester) async {
     final keyStore = MemoryApiKeyStore();
     var callIdx = 0;
+    final sentBodies = <Map<String, Object?>>[];
     final client = MockClient((req) async {
       callIdx++;
+      sentBodies.add((jsonDecode(req.body) as Map).cast<String, Object?>());
       if (callIdx == 1) {
         return _jsonResp({
           'choices': [
@@ -114,11 +116,14 @@ void main() {
 
     await _pumpProviderSettings(tester, keyStore: keyStore, client: client);
 
-    // 选 OpenAI Chat 预设，填 API Key
+    // 选 OpenAI Chat 预设，填 API Key，并选择思考等级「低」
     await tester.tap(find.text('OpenAI'));
     await _settle(tester);
     await _scrollTo(tester, find.widgetWithText(TextField, 'sk-...'));
     await tester.enterText(find.widgetWithText(TextField, 'sk-...'), 'sk-live-123');
+    await _scrollTo(tester, find.text('低'));
+    await tester.tap(find.text('低'));
+    await _settle(tester);
 
     await _scrollTo(tester, find.text('检测并保存'));
     expect(find.text('开始检测连接'), findsNothing);
@@ -127,12 +132,16 @@ void main() {
     await _settle(tester, frames: 12);
 
     expect(callIdx, 3);
+    expect(sentBodies.every((b) => b['reasoning_effort'] == 'low'), isTrue);
+    expect(sentBodies.every((b) => !b.containsKey('temperature')), isTrue);
+    expect(sentBodies.every((b) => !b.containsKey('max_tokens')), isTrue);
     expect(await keyStore.read(ApiKeySlot.llm), 'sk-live-123');
     final db = openAndMigrateDb();
     final saved = readLlmSettings(db);
     db.close();
     expect(saved, isNotNull);
     expect(saved!.model, 'gpt-6.1-sol');
+    expect(saved.reasoningEffort, ReasoningEffort.low);
     expect(saved.capabilities?.text, isTrue);
     expect(saved.capabilities?.vision, isTrue);
     expect(saved.capabilities?.structuredOutput, StructuredOutputMode.jsonSchema);

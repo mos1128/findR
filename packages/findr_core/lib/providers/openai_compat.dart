@@ -73,13 +73,15 @@ final class OpenAICompatAdapter implements LlmProviderAdapter {
     final timeoutMs = req.timeoutMs ?? _timeoutMs;
     final bodyMap = <String, Object?>{
       'model': cfg.model,
-      'temperature': req.temperature ?? 0.1,
-      'max_tokens': req.maxTokens ?? 4096,
+      if (req.temperature != null) 'temperature': req.temperature,
+      if (req.maxTokens != null) 'max_tokens': req.maxTokens,
       'messages': [
         {'role': 'system', 'content': req.system},
         {'role': 'user', 'content': content},
       ],
     };
+    final effort = cfg.reasoningEffort;
+    if (effort != null) bodyMap['reasoning_effort'] = effort.wire;
     final format = _chatResponseFormat(cfg.structuredOutput, req.jsonSchema);
     if (format != null) bodyMap['response_format'] = format;
 

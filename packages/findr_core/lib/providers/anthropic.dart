@@ -16,6 +16,10 @@ import 'types.dart';
 
 const int _defaultTimeoutMs = 120000;
 
+/// Anthropic Messages 协议强制要求传 `max_tokens`（不可省略）。
+/// 自适应思考与正文共用输出预算，16384 留足思考空间而不易被截断。
+const int _defaultMaxTokens = 16384;
+
 /// Anthropic 协议版本。**这是协议的一部分，不是可调参数。**
 const String _anthropicVersion = '2023-06-01';
 
@@ -60,8 +64,6 @@ final class AnthropicAdapter implements LlmProviderAdapter {
 
     final timeoutMs = req.timeoutMs ?? _timeoutMs;
 
-    // ⚠️ 注意 `temperature` 与 OpenAI 那边不同：这里是**原样透传**（可为 null），
-    // 那边有 `?? 0.1` 的兜底。这个差异是有意的，别顺手"对齐"掉。
     final Object systemPayload = req.system.isNotEmpty
         ? <Map<String, Object?>>[
             <String, Object?>{
@@ -73,20 +75,26 @@ final class AnthropicAdapter implements LlmProviderAdapter {
         : '';
     final bodyMap = <String, Object?>{
       'model': cfg.model,
-      'max_tokens': req.maxTokens ?? 4096,
-      'temperature': req.temperature,
+      'max_tokens': req.maxTokens ?? _defaultMaxTokens,
+      if (req.temperature != null) 'temperature': req.temperature,
       'system': systemPayload,
       'messages': [
         {'role': 'user', 'content': content},
       ],
     };
+    final outputConfig = <String, Object?>{};
     if (cfg.structuredOutput == StructuredOutputMode.jsonSchema && req.jsonSchema != null) {
-      bodyMap['output_config'] = <String, Object?>{
-        'format': <String, Object?>{
-          'type': 'json_schema',
-          'schema': req.jsonSchema!.schema,
-        },
+      outputConfig['format'] = <String, Object?>{
+        'type': 'json_schema',
+        'schema': req.jsonSchema!.schema,
       };
+    }
+    final effort = cfg.reasoningEffort;
+    if (effort != null) {
+      outputConfig['effort'] = effort.wire;
+    }
+    if (outputConfig.isNotEmpty) {
+      bodyMap['output_config'] = outputConfig;
     }
 
     return withTimeout(timeoutMs, () async {

@@ -89,7 +89,6 @@ Future<SearchResult> searchCards(SearchDeps deps, String query) async {
         ChatRequest(
           system: system,
           parts: <Part>[TextPart(query)],
-          temperature: 0.1,
           jsonSchema: p2JsonSchema,
         ),
         cfg,

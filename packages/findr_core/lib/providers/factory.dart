@@ -31,6 +31,7 @@ ProviderConfig toProviderConfig(LlmSettings llm, String? apiKey) => ProviderConf
   apiKey: apiKey,
   userAgent: llm.userAgent,
   structuredOutput: llm.capabilities?.structuredOutput,
+  reasoningEffort: llm.reasoningEffort,
 );
 
 ProviderConfig toAsrProviderConfig(AsrSettings asr, String? apiKey) => ProviderConfig(

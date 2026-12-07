@@ -129,6 +129,7 @@ final class LlmSettings {
     required this.model,
     this.baseUrl,
     this.userAgent,
+    this.reasoningEffort,
     this.capabilities,
   });
 
@@ -138,6 +139,10 @@ final class LlmSettings {
   final String? baseUrl;
   final String model;
   final String? userAgent;
+
+  /// 思考等级；null 表示不传，由服务商按默认处理。
+  final ReasoningEffort? reasoningEffort;
+
   final CapabilityCache? capabilities;
 
   Map<String, Object?> toJson() => {
@@ -145,6 +150,7 @@ final class LlmSettings {
     if (baseUrl != null) 'baseUrl': baseUrl,
     'model': model,
     if (userAgent != null) 'userAgent': userAgent,
+    if (reasoningEffort != null) 'reasoningEffort': reasoningEffort!.wire,
     if (capabilities != null) 'capabilities': capabilities!.toJson(),
   };
 
@@ -159,6 +165,7 @@ final class LlmSettings {
       model: map['model'] is String ? map['model'] as String : '',
       baseUrl: map['baseUrl'] is String ? map['baseUrl'] as String : null,
       userAgent: map['userAgent'] is String ? map['userAgent'] as String : null,
+      reasoningEffort: ReasoningEffort.fromWire(map['reasoningEffort']),
       capabilities: CapabilityCache.fromJson(map['capabilities']),
     );
   }

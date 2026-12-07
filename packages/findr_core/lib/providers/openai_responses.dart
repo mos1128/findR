@@ -49,8 +49,8 @@ final class OpenAIResponsesAdapter implements LlmProviderAdapter {
     final timeoutMs = req.timeoutMs ?? _timeoutMs;
     final bodyMap = <String, Object?>{
       'model': cfg.model,
-      'temperature': req.temperature ?? 0.1,
-      'max_output_tokens': req.maxTokens ?? 4096,
+      if (req.temperature != null) 'temperature': req.temperature,
+      if (req.maxTokens != null) 'max_output_tokens': req.maxTokens,
       'store': false,
       'input': [
         {
@@ -61,6 +61,10 @@ final class OpenAIResponsesAdapter implements LlmProviderAdapter {
     };
     if (req.system.isNotEmpty) {
       bodyMap['instructions'] = req.system;
+    }
+    final effort = cfg.reasoningEffort;
+    if (effort != null) {
+      bodyMap['reasoning'] = <String, Object?>{'effort': effort.wire};
     }
     final format = _responsesTextFormat(cfg.structuredOutput, req.jsonSchema);
     if (format != null) {

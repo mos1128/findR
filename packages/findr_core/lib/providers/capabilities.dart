@@ -57,11 +57,6 @@ final class CapabilityResult {
   final String detail;
 }
 
-/// 探测用的输出上限。**不能再回到 64**：DeepSeek 思考模式默认 `effort=high`，
-/// 64 个 token 连思维链都走不完，正文必然为空 ⇒ 图片能力被误判成「不支持」。
-/// 官方建议思考模式不低于 2048；探测就一次，这点输出量成本可以忽略。
-const int probeMaxTokens = 2048;
-
 Part? _samplePart(CapabilityKind kind) {
   if (kind == CapabilityKind.vision) {
     return ImagePart(mime: 'image/png', base64: testPngBase64());
@@ -179,8 +174,6 @@ Future<CapabilityResult> probeCapability(
       ChatRequest(
         system: '这是一次能力探测，请只回答要求的短语。',
         parts: [TextPart(_promptFor(kind)), ?part],
-        temperature: 0,
-        maxTokens: probeMaxTokens,
         timeoutMs: 60000,
       ),
       cfg,
@@ -220,8 +213,6 @@ Future<({StructuredOutputMode mode, String detail})> probeStructuredOutput(
         ChatRequest(
           system: '这是一次结构化输出能力探测，请只返回合法 JSON 对象 {"ok": true}。',
           parts: const <Part>[TextPart('请返回 JSON：{"ok": true}')],
-          temperature: 0,
-          maxTokens: probeMaxTokens,
           timeoutMs: 60000,
           jsonSchema: probeJsonSchema,
         ),

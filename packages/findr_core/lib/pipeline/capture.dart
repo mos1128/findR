@@ -264,7 +264,6 @@ Future<UnderstandingResult> runUnderstanding(
     ChatRequest(
       system: system + extra,
       parts: parts,
-      temperature: 0.1,
       jsonSchema: p1JsonSchema,
     ),
     deps.cfg,

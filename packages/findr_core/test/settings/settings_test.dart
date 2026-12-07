@@ -48,6 +48,7 @@ void main() {
         baseUrl: 'http://192.168.1.9:7788',
         model: 'claude-sonnet-4',
         userAgent: 'claude-cli/1.0',
+        reasoningEffort: ReasoningEffort.medium,
       );
       writeLlmSettings(db, value);
 
@@ -56,11 +57,13 @@ void main() {
       expect(read.baseUrl, 'http://192.168.1.9:7788');
       expect(read.model, 'claude-sonnet-4');
       expect(read.userAgent, 'claude-cli/1.0');
+      expect(read.reasoningEffort, ReasoningEffort.medium);
       expect(read.capabilities, isNull);
 
       // 落库的是字面 wire 值，不是枚举下标 —— 换实现也不能变
       final raw = getSetting<Map<String, Object?>>(db, SettingsKeys.llm)!;
       expect(raw['providerType'], 'Anthropic');
+      expect(raw['reasoningEffort'], 'medium');
     });
 
     test('认证头不再是可配项：老安装残留的 authStyle 被忽略，不报错', () {
@@ -249,6 +252,7 @@ void main() {
           baseUrl: 'http://host',
           model: 'claude-sonnet-4',
           userAgent: 'claude-cli/1.0',
+          reasoningEffort: ReasoningEffort.low,
         ),
         'sk-x',
       );
@@ -256,6 +260,7 @@ void main() {
       expect(cfg.model, 'claude-sonnet-4');
       expect(cfg.apiKey, 'sk-x');
       expect(cfg.userAgent, 'claude-cli/1.0');
+      expect(cfg.reasoningEffort, ReasoningEffort.low);
     });
 
     test('没有 Key 时 apiKey 是 null（不是空串）', () {

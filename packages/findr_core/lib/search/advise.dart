@@ -86,7 +86,6 @@ Future<AdviceResult> adviseFromInventory(
         parts: <Part>[
           TextPart(buildP4Input(query, scenario, inventory.total, inventory.text)),
         ],
-        temperature: 0.1,
         jsonSchema: p4JsonSchema,
       ),
       deps.cfg,

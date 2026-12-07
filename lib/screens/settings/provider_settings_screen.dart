@@ -89,6 +89,7 @@ class ProviderSettingsScreen extends ConsumerStatefulWidget {
 class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen> {
   late ProviderSlot _slot;
   ProviderType _providerType = ProviderType.anthropic;
+  ReasoningEffort? _reasoningEffort;
 
   final _baseUrl = TextEditingController();
   final _model = TextEditingController();
@@ -155,6 +156,7 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
     } else {
       final llm = rt.llm;
       _providerType = llm?.providerType ?? ProviderType.anthropic;
+      _reasoningEffort = llm?.reasoningEffort;
       _baseUrl.text = llm?.baseUrl ?? '';
       _model.text = llm?.model ?? '';
       _userAgent.text = llm?.userAgent ?? '';
@@ -184,6 +186,7 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
       _baseUrl.text = llm?.baseUrl ?? '';
       _model.text = llm?.model ?? '';
       _providerType = llm?.providerType ?? ProviderType.anthropic;
+      _reasoningEffort = llm?.reasoningEffort;
       _userAgent.text = llm?.userAgent ?? '';
       _apiKey.text = rt.llmKey ?? '';
       final caps = llm?.capabilities;
@@ -390,6 +393,7 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
       baseUrl: _baseUrl.text.trim().isEmpty ? null : _baseUrl.text.trim(),
       model: model,
       userAgent: _userAgent.text.trim().isEmpty ? null : _userAgent.text.trim(),
+      reasoningEffort: _reasoningEffort,
       capabilities: caps,
     );
   }
@@ -419,6 +423,7 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
           baseUrl: base.baseUrl,
           model: base.model,
           userAgent: base.userAgent,
+          reasoningEffort: base.reasoningEffort,
           capabilities: llmCapabilities,
         ),
       );
@@ -925,6 +930,36 @@ class _ProviderSettingsScreenState extends ConsumerState<ProviderSettingsScreen>
                       onChanged: (_) {
                         if (_probeFailed) setState(() => _probeFailed = false);
                       },
+                    ),
+                    const SizedBox(height: Spacing.four),
+                    const SectionTitle('思考等级'),
+                    const SizedBox(height: Spacing.two),
+                    Wrap(
+                      spacing: Spacing.two,
+                      runSpacing: Spacing.two,
+                      children: <Widget>[
+                        FindrChip(
+                          label: '默认',
+                          dense: true,
+                          active: _reasoningEffort == null,
+                          onPressed: () => setState(() {
+                            _reasoningEffort = null;
+                            _probeText = null;
+                            _probeFailed = false;
+                          }),
+                        ),
+                        for (final effort in ReasoningEffort.values)
+                          FindrChip(
+                            label: effort.label,
+                            dense: true,
+                            active: _reasoningEffort == effort,
+                            onPressed: () => setState(() {
+                              _reasoningEffort = effort;
+                              _probeText = null;
+                              _probeFailed = false;
+                            }),
+                          ),
+                      ],
                     ),
                   ],
                 ] else

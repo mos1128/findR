@@ -445,7 +445,6 @@ Future<RegenerateDescResult> regenerateDesc(AdvanceDeps deps, String cardId) asy
         parts: [
           TextPart(buildRegenerateDescUser(card, messages: listCardMessages(deps.db, cardId))),
         ],
-        temperature: 0.1,
         jsonSchema: p1JsonSchema,
       ),
       deps.cfg,

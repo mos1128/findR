@@ -163,7 +163,9 @@ void main() {
 
       final body = fake.jsonBody(0);
       expect(body['model'], 'qwen-vl-max');
-      expect(body['temperature'], 0.1);
+      expect(body.containsKey('temperature'), isFalse);
+      expect(body.containsKey('max_tokens'), isFalse);
+      expect(body.containsKey('reasoning_effort'), isFalse);
       final messages = (body['messages']! as List).cast<Map>();
       expect(messages[0], {'role': 'system', 'content': '你是整理助手'});
       final content = (messages[1]['content']! as List).cast<Map>();
@@ -284,6 +286,31 @@ void main() {
       );
     });
 
+    test('配置 reasoningEffort 时原样下发 reasoning_effort', () async {
+      final fake = FakeHttpClient([
+        const FakeResponse(
+          json: {
+            'choices': [
+              {
+                'message': {'content': 'ok'},
+              },
+            ],
+          },
+        ),
+      ]);
+      await OpenAICompatAdapter(client: fake).chat(
+        const ChatRequest(system: 's', parts: [TextPart('t')]),
+        const ProviderConfig(
+          providerType: ProviderType.openaiCompat,
+          baseUrl: 'http://192.168.1.9:7788',
+          model: 'deepseek-flash',
+          apiKey: 'sk-test',
+          reasoningEffort: ReasoningEffort.low,
+        ),
+      );
+      expect(fake.jsonBody(0)['reasoning_effort'], 'low');
+    });
+
     test('超时能生效', () async {
       final fake = FakeHttpClient([
         const FakeResponse(
@@ -357,12 +384,43 @@ void main() {
       final body = fake.jsonBody(0);
       expect(body['model'], 'gpt-4o');
       expect(body['instructions'], '你是整理助手');
+      expect(body.containsKey('temperature'), isFalse);
+      expect(body.containsKey('max_output_tokens'), isFalse);
+      expect(body.containsKey('reasoning'), isFalse);
       final inputList = (body['input'] as List).cast<Map>();
       expect(inputList.length, 1);
       final contentList = (inputList[0]['content'] as List).cast<Map>();
       expect(contentList[0]['type'], 'input_text');
       expect(contentList[0]['text'], '口述原文');
       expect(contentList[1]['type'], 'input_image');
+    });
+
+    test('配置 reasoningEffort 时下发 reasoning.effort', () async {
+      final fake = FakeHttpClient([
+        const FakeResponse(
+          json: {
+            'output': [
+              {
+                'type': 'message',
+                'content': [
+                  {'type': 'output_text', 'text': 'ok'},
+                ],
+              },
+            ],
+          },
+        ),
+      ]);
+      await OpenAIResponsesAdapter(client: fake).chat(
+        const ChatRequest(system: 's', parts: [TextPart('t')]),
+        const ProviderConfig(
+          providerType: ProviderType.openaiResponses,
+          baseUrl: 'http://192.168.1.9:7788',
+          model: 'gpt-6.1-sol',
+          apiKey: 'sk-test',
+          reasoningEffort: ReasoningEffort.medium,
+        ),
+      );
+      expect(fake.jsonBody(0)['reasoning'], {'effort': 'medium'});
     });
 
     test('SSE 流式只提取标准 output_text.delta，不被 output_text.done 重复拼接', () async {
@@ -417,6 +475,9 @@ void main() {
       expect(fake.headers[0]['anthropic-version'], '2023-06-01');
 
       final body = fake.jsonBody(0);
+      expect(body['max_tokens'], 16384);
+      expect(body.containsKey('temperature'), isFalse);
+      expect(body.containsKey('output_config'), isFalse);
       expect(body['system'], [
         {
           'type': 'text',
@@ -745,7 +806,7 @@ void main() {
       expect(vision.detail, contains('不代表端点不支持'));
     });
 
-    test('探测请求不给 64 这种会被思考吃光的 max_tokens', () async {
+    test('探测请求不强行压低 max_tokens 与 temperature，走服务端默认', () async {
       final fake = FakeHttpClient([
         const FakeResponse(
           json: {
@@ -758,7 +819,9 @@ void main() {
         ),
       ]);
       await probeCapability(OpenAICompatAdapter(client: fake), testCfg, CapabilityKind.vision);
-      expect(fake.jsonBody(0)['max_tokens'], greaterThanOrEqualTo(2048));
+      final body = fake.jsonBody(0);
+      expect(body.containsKey('max_tokens'), isFalse);
+      expect(body.containsKey('temperature'), isFalse);
     });
 
     test('纯文本探测不带任何图片样本', () async {
@@ -1081,6 +1144,7 @@ void main() {
         model: 'claude-sonnet-5-5',
         apiKey: 'k',
         structuredOutput: StructuredOutputMode.jsonSchema,
+        reasoningEffort: ReasoningEffort.high,
       );
       final res = await AnthropicAdapter(client: fake).chat(
         const ChatRequest(
@@ -1097,7 +1161,9 @@ void main() {
       expect(res.usage?.cachedInputTokens, 800);
       expect(res.usage?.cacheHitRate, closeTo(0.8, 0.001));
       expect(fake.callCount, 1);
-      final outFormat = (fake.jsonBody(0)['output_config']! as Map)['format']! as Map;
+      final outCfg = fake.jsonBody(0)['output_config']! as Map;
+      expect(outCfg['effort'], 'high');
+      final outFormat = outCfg['format']! as Map;
       expect(outFormat['type'], 'json_schema');
     });
 

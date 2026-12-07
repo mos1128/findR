@@ -61,6 +61,30 @@ enum StructuredOutputMode {
   }
 }
 
+/// 通用的思考等级（不做客户端档位值映射，原样透传给服务商）。
+///
+/// 在 [ProviderConfig] / [LlmSettings] 中为 `null` 时表示「默认（不传字段，由服务商决定）」。
+enum ReasoningEffort {
+  low('low', '低'),
+  medium('medium', '中'),
+  high('high', '高');
+
+  const ReasoningEffort(this.wire, this.label);
+
+  /// 落设置与透传给协议层的字面值。
+  final String wire;
+
+  /// 界面展示的中文名。
+  final String label;
+
+  static ReasoningEffort? fromWire(Object? value) {
+    for (final effort in values) {
+      if (effort.wire == value) return effort;
+    }
+    return null;
+  }
+}
+
 /// 传给协议级结构化输出的 JSON Schema 描述。
 final class JsonSchemaSpec {
   const JsonSchemaSpec({required this.name, required this.schema});
@@ -88,7 +112,7 @@ final class ChatRequest {
   final String system;
   final List<Part> parts;
 
-  /// 我们全程用 `0.1` —— 抽取类任务要的是稳定复现，不是文采。
+  /// 可选采样温度；默认不传（为 null），由服务商按模型默认策略处理。
   final double? temperature;
 
   final int? maxTokens;
@@ -299,6 +323,7 @@ final class ProviderConfig {
     this.apiKey,
     this.userAgent,
     this.structuredOutput,
+    this.reasoningEffort,
   });
 
   final ProviderType providerType;
@@ -317,6 +342,9 @@ final class ProviderConfig {
   /// 已探测或期望使用的协议级结构化输出档位；为 null 时不附带协议级参数。
   final StructuredOutputMode? structuredOutput;
 
+  /// 思考等级；为 null 时不附带思考参数，使用服务商默认值。
+  final ReasoningEffort? reasoningEffort;
+
   ProviderConfig withStructuredOutput(StructuredOutputMode? mode) => ProviderConfig(
     providerType: providerType,
     model: model,
@@ -324,6 +352,7 @@ final class ProviderConfig {
     apiKey: apiKey,
     userAgent: userAgent,
     structuredOutput: mode,
+    reasoningEffort: reasoningEffort,
   );
 }
 

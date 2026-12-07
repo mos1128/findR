@@ -98,7 +98,6 @@ Future<AnswerResult> answerFromCards(
       ChatRequest(
         system: buildP3System(body: deps.promptBody),
         parts: <Part>[TextPart(buildP3Input(query, formatSnippets(cards)))],
-        temperature: 0.1,
         jsonSchema: p3JsonSchema,
       ),
       deps.cfg,
