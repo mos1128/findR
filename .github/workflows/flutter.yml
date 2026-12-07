@@ -336,10 +336,11 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-      # 发布正文 = **tag 注释里那份手写的更新说明**（release.sh 会问你要）+ 固定的安装须知。
+      # 发布正文 = **tag 注释里那份手写的更新说明**（release.sh 会问你要）。
       # 两个渠道共用这一份：本机的 scripts/gitee-attach.sh 把这条 GitHub 发布的名字与正文整份抄过去
       # （所以这里写什么，Gitee 页面上就是什么）。
-      # ⚠️ 里面**不要写 markdown 强调符**：App 的更新弹窗是按纯文本渲染的。
+      # ⚠️ 里面**不要写 markdown 强调符**：App 的更新弹窗是按纯文本渲染的；如正文含 `---`，
+      #    App 侧（`releaseNotesForApp`）仍只取分隔线之前的内容。
       - name: 组装发布正文
         run: |
           set -euo pipefail
@@ -350,19 +351,7 @@ jobs:
             notes="（本次没有手写更新说明）"
           fi
           mkdir -p build
-          # ⚠️ 约定：`---` 之前是**给 App 更新弹窗**显示的更新说明，之后是给网页读者看的安装须知。
-          #    App 侧按这条切（`releaseNotesForApp`，有单测），所以别在这里加第二根 `---`。
-          {
-            printf '%s\n' "$notes"
-            echo
-            echo "---"
-            echo
-            echo "Findr Android 安装包（arm64-v8a，包名 com.findr.app）。"
-            echo
-            echo "- 正式证书签名：新版本直接覆盖安装即可，无需卸载，本地数据与配置保留。"
-            echo "- 首次安装如系统拦截，请先允许「安装未知应用」。"
-            echo "- 开源协议：GNU AGPL-3.0。"
-          } > build/release-body.md
+          printf '%s\n' "$notes" > build/release-body.md
           echo "=== 发布正文 ==="
           cat build/release-body.md
 
