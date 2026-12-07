@@ -357,11 +357,11 @@ jobs:
             echo
             echo "---"
             echo
-            echo "findR 的安卓安装包（包名 com.findr.app）。"
+            echo "Findr Android 安装包（arm64-v8a，包名 com.findr.app）。"
             echo
-            echo "- 用正式证书签名：新版本直接覆盖安装，不用卸载，数据保留。"
-            echo "- 装好后第一件事：在自检屏上确认七项全绿。"
-            echo "- 安装时直接覆盖安装（别卸载），本地数据不会丢。"
+            echo "- 正式证书签名：新版本直接覆盖安装即可，无需卸载，本地数据与配置保留。"
+            echo "- 首次安装如系统拦截，请先允许「安装未知应用」。"
+            echo "- 开源协议：GNU AGPL-3.0。"
           } > build/release-body.md
           echo "=== 发布正文 ==="
           cat build/release-body.md
