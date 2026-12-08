@@ -66,7 +66,6 @@ class _WebDavBackupSectionState extends ConsumerState<WebDavBackupSection> {
   bool _fullImport = false;
   bool _lastFullImport = false;
   ImportResult? _imported;
-  ({int restored, int cleared})? _keyRestore;
 
   bool _lastNotifiedBusy = false;
   bool get _busy => _testing || _uploading || _loadingList || _restoring;
@@ -356,7 +355,6 @@ class _WebDavBackupSectionState extends ConsumerState<WebDavBackupSection> {
       _restorePhase = WebDavRestorePhase.downloading;
       _restorePercent = null;
       _imported = null;
-      _keyRestore = null;
       _lastFullImport = _fullImport;
     });
 
@@ -381,12 +379,11 @@ class _WebDavBackupSectionState extends ConsumerState<WebDavBackupSection> {
           }
         },
       );
-      final keys = await restoreApiSecrets(ref.read(apiKeyStoreProvider), res.apiKeys);
+      await restoreApiSecrets(ref.read(apiKeyStoreProvider), res.apiKeys);
       await ref.read(runtimeProvider.notifier).refresh();
       if (!mounted) return;
       setState(() {
         _imported = res;
-        _keyRestore = keys;
       });
       _toast(_lastFullImport ? '全量导入完成，本机数据已按备份替换' : '增量导入完成，本地数据已更新');
     } catch (e) {
@@ -615,18 +612,6 @@ class _WebDavBackupSectionState extends ConsumerState<WebDavBackupSection> {
               text: _importSummary(imported),
             ),
           ],
-          if (_keyRestore != null &&
-              (_keyRestore!.restored > 0 || _keyRestore!.cleared > 0)) ...<Widget>[
-            const SizedBox(height: Spacing.two),
-            Notice(
-              title: 'API Key',
-              tone: NoticeTone.info,
-              text: _keyRestore!.restored > 0
-                  ? '已恢复 ${_keyRestore!.restored} 个 Key'
-                        '${_keyRestore!.cleared > 0 ? '，并清空 ${_keyRestore!.cleared} 个备份中不存在的 Key' : ''}。'
-                  : '已清空 ${_keyRestore!.cleared} 个备份中不存在的 Key。',
-            ),
-          ],
         ],
       ),
     );
@@ -849,7 +834,8 @@ class _WebDavBackupSectionState extends ConsumerState<WebDavBackupSection> {
       '媒体 写入 ${rep.mediaWritten} · 覆盖 ${rep.mediaOverwritten}',
       '分类 新增 ${rep.categoriesInserted} · 保留 ${rep.categoriesKeptLocal}',
       '位置 新增 ${rep.locationsInserted} · 保留 ${rep.locationsKeptLocal}',
-      '别名 新增 ${rep.aliasesInserted} · 设置 写入 ${rep.settingsWritten}（全量覆盖）',
+      '别名 新增 ${rep.aliasesInserted}',
+      '设置 写入 ${rep.settingsWritten}（全量覆盖）',
     ];
     if (rep.remappedCategoryRefs + rep.remappedLocationRefs > 0) {
       lines.add(

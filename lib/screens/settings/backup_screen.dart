@@ -53,9 +53,6 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     _channel = widget.initialChannel;
   }
 
-  /// 上一次导入的 Key 同步结果。null = 还没导入过 / 老包没带 Key。
-  ({int restored, int cleared})? _keyRestore;
-
   /// 导入模式：默认增量；全量会先清空本机。
   bool _fullImport = false;
 
@@ -125,7 +122,6 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     setState(() {
       _note = null;
       _imported = null;
-      _keyRestore = null;
     });
     try {
       final file = await pickBackupFile();
@@ -143,7 +139,6 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     setState(() {
       _busy = true;
       _note = null;
-      _keyRestore = null;
       _lastFullImport = _fullImport;
     });
     try {
@@ -152,7 +147,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         picked,
         fullReplace: _lastFullImport,
       );
-      final keys = await restoreApiSecrets(
+      await restoreApiSecrets(
         ref.read(apiKeyStoreProvider),
         res.apiKeys,
       );
@@ -160,7 +155,6 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       setState(() {
         _picked = null;
         _imported = res;
-        _keyRestore = keys;
       });
       // 导入直接改了 DB 与安全存储，必须让运行时重读一遍，否则界面还是旧的
       await ref.read(runtimeProvider.notifier).refresh();
@@ -391,19 +385,6 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                                 text: _importSummary(imported),
                               ),
                             ],
-                            if (_keyRestore != null &&
-                                (_keyRestore!.restored > 0 ||
-                                    _keyRestore!.cleared > 0)) ...<Widget>[
-                              const SizedBox(height: Spacing.two),
-                              Notice(
-                                title: 'API Key',
-                                tone: NoticeTone.info,
-                                text: _keyRestore!.restored > 0
-                                    ? '已恢复 ${_keyRestore!.restored} 个 Key'
-                                          '${_keyRestore!.cleared > 0 ? '，并清空 ${_keyRestore!.cleared} 个备份中不存在的 Key' : ''}。'
-                                    : '已清空 ${_keyRestore!.cleared} 个备份中不存在的 Key。',
-                              ),
-                            ],
                           ],
                         ),
                       ),
@@ -439,7 +420,8 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       '媒体 写入 ${rep.mediaWritten} · 覆盖 ${rep.mediaOverwritten}',
       '分类 新增 ${rep.categoriesInserted} · 保留 ${rep.categoriesKeptLocal}',
       '位置 新增 ${rep.locationsInserted} · 保留 ${rep.locationsKeptLocal}',
-      '别名 新增 ${rep.aliasesInserted} · 设置 写入 ${rep.settingsWritten}（全量覆盖）',
+      '别名 新增 ${rep.aliasesInserted}',
+      '设置 写入 ${rep.settingsWritten}（全量覆盖）',
     ];
     if (rep.remappedCategoryRefs + rep.remappedLocationRefs > 0) {
       lines.add(
