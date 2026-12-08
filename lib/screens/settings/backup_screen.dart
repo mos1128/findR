@@ -249,11 +249,11 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       child: Scaffold(
         appBar: FindrTopBar(title: '备份与恢复'),
         body: ScreenBody.column(
-          padding: const EdgeInsets.fromLTRB(
+          padding: EdgeInsets.fromLTRB(
             Spacing.four,
             Spacing.four,
             Spacing.four,
-            Spacing.six,
+            Spacing.six + MediaQuery.paddingOf(context).bottom,
           ),
           children: <Widget>[
             // ── 备份方式切换（本地 / WebDAV） ────────────────────

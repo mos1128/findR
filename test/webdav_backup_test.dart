@@ -272,20 +272,31 @@ void main() {
     expect(await webdavPwd.read(), 'my-app-pass');
     expect(find.text('立即上传备份'), findsOneWidget);
 
-    // 点「立即上传备份」（含真实磁盘打包 + 流式上传）
+    // 点「立即上传备份」（含真实磁盘打包 + 流式上传，并自动同步云端列表）
     await _tapVisible(tester, find.text('立即上传备份'));
-    await _waitUntil(tester, () => server.files.isNotEmpty && find.text('立即上传备份').evaluate().isNotEmpty);
+    await _waitUntil(
+      tester,
+      () =>
+          server.files.isNotEmpty &&
+          find.text('立即上传备份').evaluate().isNotEmpty &&
+          find.text('恢复').evaluate().isNotEmpty,
+    );
     expect(server.files, isNotEmpty);
-
-    // 点「读取云端备份列表」
-    await _tapVisible(tester, find.text('读取云端备份列表'));
-    await _waitUntil(tester, () => find.text('恢复').evaluate().isNotEmpty);
+    expect(find.text('刷新云端列表'), findsOneWidget);
     expect(find.text('恢复'), findsOneWidget);
 
     // 点「恢复」完成增量导入（含真实磁盘下载 + 流式导入）
     await _tapVisible(tester, find.text('恢复'));
     await _waitUntil(tester, () => find.textContaining('导入完成 · 备份来自').evaluate().isNotEmpty);
     expect(find.textContaining('导入完成 · 备份来自'), findsOneWidget);
+  });
+
+  test('backupStamp 精确到秒：同一分钟内不同秒生成不同文件名，避免覆盖同名文件', () {
+    final a = backupStamp(DateTime(2026, 12, 8, 22, 54, 1));
+    final b = backupStamp(DateTime(2026, 12, 8, 22, 54, 18));
+    expect(a, '20261208-225401');
+    expect(b, '20261208-225418');
+    expect(a, isNot(equals(b)));
   });
 
   testWidgets('BackupScreen WebDAV：认证失败展示错误与「仍然保存」逃生口', (tester) async {

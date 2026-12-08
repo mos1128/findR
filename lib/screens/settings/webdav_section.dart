@@ -282,10 +282,13 @@ class _WebDavBackupSectionState extends ConsumerState<WebDavBackupSection> {
       await ref.read(runtimeProvider.notifier).refresh();
       if (!mounted) return;
       setState(() => _uploadOutcome = outcome);
-      _toast('已上传 ${outcome.fileName}');
-      if (_listLoaded) {
-        unawaited(_refreshRemoteList(silent: true));
-      }
+      _toast(
+        outcome.prunedCount > 0
+            ? '备份已上传（清理 ${outcome.prunedCount} 份旧备份）'
+            : '备份已上传',
+      );
+      // 上传后顺手同步云端列表，不用再手动点刷新就能看到新存档
+      unawaited(_refreshRemoteList(silent: true));
     } catch (e) {
       if (mounted) _dialog('上传失败', plainError(e));
     } finally {
@@ -512,6 +515,7 @@ class _WebDavBackupSectionState extends ConsumerState<WebDavBackupSection> {
   }
 
   Widget _buildUploadPanel(WebDavSettings saved) {
+    final c = FindrColors.of(context);
     final outcome = _uploadOutcome;
     final hint = saved.lastBackupAt != null ? '上次 ${_fmtWhen(saved.lastBackupAt!)}' : '尚未备份';
     return Panel(
@@ -526,18 +530,20 @@ class _WebDavBackupSectionState extends ConsumerState<WebDavBackupSection> {
             onPressed: _busy ? null : _uploadNow,
           ),
           if (outcome != null) ...<Widget>[
-            const SizedBox(height: Spacing.three),
-            Notice(
-              title: '已上传 ${outcome.fileName}',
-              tone: NoticeTone.success,
-              text:
-                  '卡片 ${outcome.report.cards} · 分类 ${outcome.report.categories} · '
-                  '位置 ${outcome.report.locations} · 别名 ${outcome.report.aliases}\n'
-                  '媒体 ${outcome.report.mediaWritten}/${outcome.report.mediaTotal} 个 · '
-                  '${_fmtBytes(outcome.report.bytes)}'
-                  '${outcome.prunedCount > 0 ? '\n已清理 ${outcome.prunedCount} 份旧备份' : ''}'
-                  '${outcome.report.mediaMissing.isEmpty ? '' : '\n注意：有 ${outcome.report.mediaMissing.length} 个媒体文件在磁盘上已不存在，未能进包'}',
+            const SizedBox(height: Spacing.two),
+            Text(
+              '已上传 · 卡片 ${outcome.report.cards} · 媒体 ${outcome.report.mediaWritten}/${outcome.report.mediaTotal} · '
+              '${_fmtBytes(outcome.report.bytes)}'
+              '${outcome.prunedCount > 0 ? ' · 清理 ${outcome.prunedCount} 份旧备份' : ''}',
+              style: TextStyle(fontSize: 12, height: 1.4, color: c.textSecondary),
             ),
+            if (outcome.report.mediaMissing.isNotEmpty) ...<Widget>[
+              const SizedBox(height: Spacing.two),
+              Notice(
+                tone: NoticeTone.warn,
+                text: '有 ${outcome.report.mediaMissing.length} 个媒体文件在磁盘上已不存在，未能进包。',
+              ),
+            ],
           ],
         ],
       ),
@@ -627,18 +633,43 @@ class _WebDavBackupSectionState extends ConsumerState<WebDavBackupSection> {
   }
 
   Widget _buildRemoteFileRow(WebDavRemoteFile file, FindrColors c) {
+    final parsedLabel = _formatBackupFileTitle(file.name);
+    final title = parsedLabel ?? _stripBackupExt(file.name);
     final meta = <String>[
-      if (file.modifiedAt != null) _fmtDateTime(file.modifiedAt!),
+      if (parsedLabel == null && file.modifiedAt != null) _fmtDateTime(file.modifiedAt!),
       if (file.size != null) _fmtBytes(file.size!),
     ].join(' · ');
     final isThisRestoring = _restoring && _restoringFile == file.name;
 
-    return ListRow(
-      title: file.name,
-      subtitle: meta.isEmpty ? null : meta,
-      right: Row(
-        mainAxisSize: MainAxisSize.min,
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Spacing.two + 2),
+      child: Row(
         children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w500,
+                    color: c.text,
+                  ),
+                ),
+                if (meta.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 2),
+                  Text(
+                    meta,
+                    style: TextStyle(fontSize: 12, color: c.textSecondary),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: Spacing.two),
           FindrButton(
             title: isThisRestoring ? '处理中' : '恢复',
             variant: FindrButtonVariant.secondary,
@@ -650,6 +681,9 @@ class _WebDavBackupSectionState extends ConsumerState<WebDavBackupSection> {
           const SizedBox(width: Spacing.one),
           IconButton(
             tooltip: '删除云端备份',
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            padding: EdgeInsets.zero,
+            visualDensity: VisualDensity.compact,
             icon: Icon(Icons.delete_outline_rounded, size: 19, color: c.textMuted),
             onPressed: _busy ? null : () => _deleteRemoteFile(file),
           ),
@@ -847,6 +881,25 @@ class _WebDavBackupSectionState extends ConsumerState<WebDavBackupSection> {
     if (d == null) return iso;
     return _fmtDateTime(d);
   }
+
+  static final RegExp _autoNameRe = RegExp(
+    r'^findr-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})?\.findrpack$',
+    caseSensitive: false,
+  );
+
+  /// 自动命名的备份文件直接展示可读时间（如 `2026-12-08 22:54:18`），
+  /// 避免 `findr-...findrpack` 在窄屏被截断且与副标题时间重复。
+  String? _formatBackupFileTitle(String fileName) {
+    final m = _autoNameRe.firstMatch(fileName);
+    if (m == null) return null;
+    final base = '${m.group(1)}-${m.group(2)}-${m.group(3)} ${m.group(4)}:${m.group(5)}';
+    final sec = m.group(6);
+    return sec == null ? base : '$base:$sec';
+  }
+
+  String _stripBackupExt(String fileName) => fileName.toLowerCase().endsWith(backupExt)
+      ? fileName.substring(0, fileName.length - backupExt.length)
+      : fileName;
 
   String _fmtDateTime(DateTime d) {
     final l = d.toLocal();

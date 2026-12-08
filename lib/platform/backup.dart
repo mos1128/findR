@@ -30,11 +30,12 @@ Directory backupDir() => AppPaths.temp;
 
 String _pad2(int n) => n.toString().padLeft(2, '0');
 
-/// 文件名里的本地时间戳（给人看、给排序用，与写库的 `isoUtc()` 无关）。
-/// ⚠️ 用本地时间：`20260921-1640` 比 UTC 的 `20260921-0840` 对人有用得多。
+/// 文件名里的本地时间戳（精确到秒，给人看、给排序用，也避免同一分钟内连续上传覆盖同名文件）。
+/// ⚠️ 用本地时间：`20260921-164012` 比 UTC 的 `20260921-084012` 对人有用得多。
 String backupStamp(DateTime d) {
   final l = d.toLocal();
-  return '${l.year}${_pad2(l.month)}${_pad2(l.day)}-${_pad2(l.hour)}${_pad2(l.minute)}';
+  return '${l.year}${_pad2(l.month)}${_pad2(l.day)}-'
+      '${_pad2(l.hour)}${_pad2(l.minute)}${_pad2(l.second)}';
 }
 
 void purgeOldBackups() {
