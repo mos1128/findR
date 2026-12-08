@@ -60,6 +60,7 @@ AlertDialog _sourceDialog(
   required List<UpdateChannel> channels,
 }) {
   final c = FindrColors.of(ctx);
+  final isPreview = info.tag == previewTag;
   final notes = releaseNotesForApp(info.notes) ?? '暂无更新说明。';
   return AlertDialog(
     titlePadding: const EdgeInsets.fromLTRB(Spacing.four, Spacing.four, Spacing.four, 0),
@@ -69,7 +70,7 @@ AlertDialog _sourceDialog(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Text(
-          '发现新版本 v${info.version}',
+          isPreview ? '测试版（preview）' : '发现新版本 v${info.version}',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: c.text),
         ),
         const SizedBox(height: 2),
@@ -103,7 +104,9 @@ AlertDialog _sourceDialog(
                     channel: channels[i],
                     onDownload: () => Navigator.of(ctx).pop(channels[i]),
                     onBrowser: () => Navigator.of(ctx).pop(
-                      _BrowserChoice(releasePageFor(channels[i])),
+                      _BrowserChoice(
+                        isPreview ? previewReleasePageUrl : releasePageFor(channels[i]),
+                      ),
                     ),
                   ),
                 ),
@@ -205,12 +208,17 @@ Future<void> _startDownload(
     _toast(context, '更新正在下载中，进度见右下角小图标');
     return;
   }
-  if (current is UpdateReady && current.info.tag == info.tag) {
+  final isPreview = info.tag == previewTag;
+  if (!isPreview && current is UpdateReady && current.info.tag == info.tag) {
     _toast(context, '安装包已下载好，正在打开安装界面');
     await ref.read(updateDownloadProvider.notifier).install();
     return;
   }
-  ref.read(updateDownloadProvider.notifier).start(info: info, channel: channel);
+  ref.read(updateDownloadProvider.notifier).start(
+    info: info,
+    channel: channel,
+    forceRedownload: isPreview,
+  );
   // 起下载不弹提示：控制器会立刻把状态切成「下载中」，右下角小图标自己出现并展开
   // （`ui/update_pill.dart`），再喊一句「已开始下载」就是同一件事说两遍。
 }

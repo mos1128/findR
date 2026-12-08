@@ -137,7 +137,14 @@ final class UpdateDownloadNotifier extends Notifier<UpdateDownloadState> {
   UpdatePlatform get _platform => ref.read(updatePlatformProvider);
 
   /// 开始下载（或复用已下好的同一版本）。[channel] 是用户在选源弹窗里点出来的那一个。
-  Future<void> start({required UpdateInfo info, required UpdateChannel channel}) async {
+  ///
+  /// [forceRedownload] 为 true 时跳过本地已下载成品缓存并清空旧包与 `.part` ——
+  /// 固定 `preview` 测试版每次都会覆盖同一个 tag，必须强制重下才能拿到最新构建。
+  Future<void> start({
+    required UpdateInfo info,
+    required UpdateChannel channel,
+    bool forceRedownload = false,
+  }) async {
     // 已经在下的那一份不许被打断 —— 换源重试要先失败退出，这里不抢
     if (state is UpdateDownloading) return;
     _openedSettings = false;
@@ -145,10 +152,18 @@ final class UpdateDownloadNotifier extends Notifier<UpdateDownloadState> {
     _lastNotifyPercent = -1;
     _lastUiAt = DateTime.fromMillisecondsSinceEpoch(0);
 
-    // 这个版本已经下好过一次（关掉小图标 / 装到一半退出来了）→ 直接进「待安装」。
-    // 也让「同版本重试」永远不重下 —— `.apk` 存在本身就等于「这是一份完整的包」。
     final existing = apkFileFor(info.tag);
-    if (isCompleteApk(existing)) {
+    if (forceRedownload) {
+      try {
+        if (existing.existsSync()) existing.deleteSync();
+      } catch (_) {}
+      final part = apkPartFileFor(info.tag);
+      try {
+        if (part.existsSync()) part.deleteSync();
+      } catch (_) {}
+    } else if (isCompleteApk(existing)) {
+      // 这个版本已经下好过一次（关掉小图标 / 装到一半退出来了）→ 直接进「待安装」。
+      // 也让「同版本重试」永远不重下 —— `.apk` 存在本身就等于「这是一份完整的包」。
       state = UpdateReady(info: info, channel: channel, file: existing);
       await _autoInstall();
       return;
@@ -157,7 +172,10 @@ final class UpdateDownloadNotifier extends Notifier<UpdateDownloadState> {
     final cancel = DownloadCancelToken();
     _cancel = cancel;
     state = UpdateDownloading(info: info, channel: channel);
-    await _platform.startKeepAlive('正在下载 Findr 更新 v${info.version}');
+    final notifyTitle = info.tag == previewTag
+        ? '正在下载 Findr 测试版'
+        : '正在下载 Findr 更新 v${info.version}';
+    await _platform.startKeepAlive(notifyTitle);
 
     // 主地址失败就试下一个（目前只有 GitHub 有备用地址：加速镜像 → 原站）。
     // **换地址不续传**：不同来源的字节不保证能对上（同 `retryWith` 的口径）。

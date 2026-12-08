@@ -41,10 +41,17 @@ const String kUpdateCheckAtKey = 'update_check_at';
 const String kUpdateLatestTagKey = 'update_latest_tag';
 const String kRecentSearchesKey = 'recent_searches';
 
+/// WebDAV 连接配置（不含密码，密码只存系统安全存储）。
+///
+/// 属于设备本地状态：换机时用户通常先配好新机的 WebDAV 再拉云端备份，
+/// 如果备份里带着旧配置并覆盖回来，反而会把刚连上的配置冲掉。
+const String kWebDavSettingsKey = 'webdav';
+
 const Set<String> deviceLocalSettingKeys = <String>{
   kUpdateCheckAtKey,
   kUpdateLatestTagKey,
   kRecentSearchesKey,
+  kWebDavSettingsKey,
 };
 
 /// 主模型能力探测的缓存（存在 `llm` 设置里的 `capabilities` 字段）。
@@ -364,6 +371,91 @@ CaptureSettings readCaptureSettings(SqliteDriver db) {
 
 void writeCaptureSettings(SqliteDriver db, CaptureSettings value) {
   db_settings.setSetting(db, SettingsKeys.capture, value.toJson());
+}
+
+/// WebDAV 云备份配置（非机密字段；密码只存安全存储）。
+final class WebDavSettings {
+  const WebDavSettings({
+    required this.url,
+    required this.username,
+    this.remoteDir = defaultRemoteDir,
+    this.keepCount = defaultKeepCount,
+    this.lastBackupAt,
+  });
+
+  static const String defaultRemoteDir = 'findR';
+  static const int defaultKeepCount = 5;
+
+  final String url;
+  final String username;
+
+  /// 远端相对目录（如 `findR` 或 `backups/findR`）；空串表示直接放在根地址下。
+  final String remoteDir;
+
+  /// 云端保留的自动命名备份份数（`0` 表示不自动清理）。
+  final int keepCount;
+
+  /// 最近一次成功上传的 UTC ISO 时间戳（`isoUtc()` 口径）。
+  final String? lastBackupAt;
+
+  bool get configured => url.trim().isNotEmpty;
+
+  WebDavSettings copyWith({
+    String? url,
+    String? username,
+    String? remoteDir,
+    int? keepCount,
+    String? lastBackupAt,
+    bool clearLastBackupAt = false,
+  }) => WebDavSettings(
+    url: url ?? this.url,
+    username: username ?? this.username,
+    remoteDir: remoteDir ?? this.remoteDir,
+    keepCount: keepCount ?? this.keepCount,
+    lastBackupAt: clearLastBackupAt ? null : (lastBackupAt ?? this.lastBackupAt),
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'url': url,
+    'username': username,
+    'remoteDir': remoteDir,
+    'keepCount': keepCount,
+    if (lastBackupAt != null) 'lastBackupAt': lastBackupAt,
+  };
+
+  static WebDavSettings? fromJson(Object? raw) {
+    final map = asMap(raw);
+    if (map == null) return null;
+    final url = map['url'] is String ? (map['url'] as String).trim() : '';
+    if (url.isEmpty) return null;
+    final username = map['username'] is String ? (map['username'] as String).trim() : '';
+    final remoteDir = map['remoteDir'] is String
+        ? (map['remoteDir'] as String).trim()
+        : defaultRemoteDir;
+    final rawKeep = asInt(map['keepCount']);
+    final keepCount = rawKeep != null && rawKeep >= 0 ? rawKeep : defaultKeepCount;
+    final lastBackupAt = map['lastBackupAt'] is String && (map['lastBackupAt'] as String).isNotEmpty
+        ? map['lastBackupAt'] as String
+        : null;
+    return WebDavSettings(
+      url: url,
+      username: username,
+      remoteDir: remoteDir,
+      keepCount: keepCount,
+      lastBackupAt: lastBackupAt,
+    );
+  }
+}
+
+WebDavSettings? readWebDavSettings(SqliteDriver db) =>
+    WebDavSettings.fromJson(db_settings.getSetting<Object?>(db, kWebDavSettingsKey));
+
+void writeWebDavSettings(SqliteDriver db, WebDavSettings value) {
+  db_settings.setSetting(db, kWebDavSettingsKey, value.toJson());
+}
+
+void deleteWebDavSettings(SqliteDriver db) {
+  db_settings.deleteSetting(db, kWebDavSettingsKey);
 }
 
 /// 本次录入实际使用的图片分析开关：恒定取设置里的默认值。

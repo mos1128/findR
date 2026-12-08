@@ -3,9 +3,12 @@ name: flutter
 # 两个作业的定位（测试有两处，分工不同：本机 `release.sh` 先跑一遍 = 提前知道、别白打 tag；
 # apk 作业里也跑同一套 = **环境无关的兜底**，一台没装 Flutter 的机器也发得出版）：
 #   - mirror：main 推送时把代码镜像到 Gitee。
-#   - apk   ：打发布 tag（`v*`，由仓库根的 release.sh 打）时出包：
-#             构建 → **三道产物级断言** → 发 GitHub 发布。
-#             Gitee 那边的发行版**不在这里建**，由本机建（原因见文件末尾那段注释）。
+#   - apk   ：两种触发模式：
+#             1) 打发布 tag（`v*`，由仓库根的 release.sh 打）：构建 → 三道断言 → 发正式 GitHub Release。
+#                Gitee 那边的发行版**不在这里建**，由本机建（原因见文件末尾那段注释）。
+#             2) 手动触发（`workflow_dispatch`，可在任意分支点 Run workflow）：走同一套测试、
+#                三道断言与正式签名，覆盖发布到固定 `preview` 预发布（`prerelease: true`，
+#                不进 `/releases/latest`、不推 Gitee），供手机 App 内隐藏入口一键更新测试。
 # 发布 tag 的约定是「一版一 tag、tag = `v` + pubspec 版本号」，tag 的注释里放这次的更新说明
 # （release.sh 会问你要，两边的发行版正文都用它）。
 on:
@@ -14,6 +17,7 @@ on:
       - main
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -71,7 +75,7 @@ jobs:
     #    镜像换代时这些假设可能不成立，表现就是发版当天构建莫名其妙红掉 —— 钉住，等主动升级。
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -82,6 +86,7 @@ jobs:
       #    根本不是我手写的更新说明（2026-10-18 首版 v0.0.1 就这么发错了）。
       #    把 origin 的 tags 重新拉一遍、`--force` 覆盖成真正的注释式 tag 对象，说明才读得到。
       - name: 取回带注释的 tag（更新说明在它里面）
+        if: startsWith(github.ref, 'refs/tags/v')
         run: git fetch --tags --force origin
 
       # ubuntu-latest 只有约 14GB 可用，Gradle 中间产物很容易撑爆（RN 那边实测过
@@ -342,6 +347,7 @@ jobs:
       # ⚠️ 里面**不要写 markdown 强调符**：App 的更新弹窗是按纯文本渲染的；如正文含 `---`，
       #    App 侧（`releaseNotesForApp`）仍只取分隔线之前的内容。
       - name: 组装发布正文
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           set -euo pipefail
           tag="v${{ steps.ver.outputs.value }}"
@@ -358,11 +364,45 @@ jobs:
       # 发布：**一版一 tag**。App 的「检查更新」读的就是这条发布的 tag，
       # 所以它必须是正式 release（打 prerelease 标记的话，`/releases/latest` 会跳过它）。
       - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.value }}
           name: Findr · v${{ steps.ver.outputs.value }}
           body_path: build/release-body.md
+          files: build/app/outputs/flutter-apk/*.apk
+
+      # ── 测试版预发布（仅手动触发 workflow_dispatch）──────────────────────────────
+      # 覆盖更新同一个固定 `preview` tag（不以 `v` 开头，不会递归触发本 workflow），
+      # 并标记 `prerelease: true` + `make_latest: false`，对正式版用户 100% 不可见。
+      - name: 组装测试版说明并更新 preview tag
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          short_sha="$(git rev-parse --short HEAD)"
+          subject="$(git log -1 --pretty=%s)"
+          built_at="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')"
+          mkdir -p build
+          {
+            echo "分支：${{ github.ref_name }}"
+            echo "提交：${short_sha} · ${subject}"
+            echo "版本基线：v${{ steps.ver.outputs.value }}"
+            echo "构建时间：${built_at} (UTC+8)"
+          } > build/preview-body.md
+          echo "=== 测试版说明 ==="
+          cat build/preview-body.md
+          git tag -f preview HEAD
+          git push -f origin refs/tags/preview
+
+      - name: Publish GitHub preview release
+        if: github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: preview
+          name: Findr · 测试版（preview）
+          body_path: build/preview-body.md
+          prerelease: true
+          make_latest: false
           files: build/app/outputs/flutter-apk/*.apk
 
       # ── Gitee 上的发行版不在这里建 ──────────────────────────────────────────────

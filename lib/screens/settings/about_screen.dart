@@ -16,6 +16,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../platform/runtime.dart';
 import '../../platform/update.dart';
 import '../../state/update_check.dart';
+import '../../state/update_download.dart';
 import '../../theme/tokens.dart';
 import '../../ui/kit.dart';
 import '../../ui/runtime_fallback.dart';
@@ -143,11 +144,63 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
         ),
         actions: <Widget>[
           TextButton(
+            onPressed: _busy
+                ? null
+                : () {
+                    Navigator.of(ctx).pop();
+                    unawaited(_checkPreviewUpdate(rt));
+                  },
+            child: Text('获取测试版', style: TextStyle(color: c.textSecondary)),
+          ),
+          TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
             child: Text('好', style: TextStyle(color: c.record)),
           ),
         ],
       ),
+    );
+  }
+
+  /// 获取 GitHub 上的固定 `preview` 测试版（隐藏入口，仅在系统信息弹窗触发）。
+  Future<void> _checkPreviewUpdate(RuntimeState rt) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final info = await fetchPreviewRelease(client: ref.read(updateHttpClientProvider));
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (info != null) {
+      unawaited(showUpdateFlow(context, ref, info: info, currentLabel: _versionLabel(rt)));
+      return;
+    }
+    showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        final c = FindrColors.of(ctx);
+        return _alert(
+          ctx,
+          title: '获取测试版',
+          content: Text(
+            '无法获取测试版信息。尚未发布测试版，或暂时无法连接 GitHub。',
+            style: TextStyle(fontSize: 13, height: 1.5, color: c.textSecondary),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                _openUrl(previewReleasePageUrl);
+              },
+              child: Text(
+                '前往发布页',
+                style: TextStyle(color: c.record, fontWeight: FontWeight.w600),
+              ),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text('取消', style: TextStyle(color: c.textSecondary)),
+            ),
+          ],
+        );
+      },
     );
   }
 

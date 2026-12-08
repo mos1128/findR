@@ -1,6 +1,7 @@
 /// 「关于 Findr」独立页与设置页入口的验收网。
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:findr_app/platform/app_paths.dart';
@@ -9,11 +10,14 @@ import 'package:findr_app/platform/secure.dart';
 import 'package:findr_app/screens/settings/about_screen.dart';
 import 'package:findr_app/screens/settings/settings_screen.dart';
 import 'package:findr_app/state/update_check.dart';
+import 'package:findr_app/state/update_download.dart';
 import 'package:findr_app/theme/tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 late Directory _root;
 
@@ -27,6 +31,7 @@ Future<void> pumpScreen(
   WidgetTester tester,
   Widget home, {
   String? updateTag,
+  http.Client? httpClient,
 }) async {
   addTearDown(() async {
     await tester.pumpWidget(const SizedBox.shrink());
@@ -37,6 +42,7 @@ Future<void> pumpScreen(
       overrides: [
         apiKeyStoreProvider.overrideWithValue(MemoryApiKeyStore()),
         updateHintProvider.overrideWith((_) async => updateTag),
+        if (httpClient != null) updateHttpClientProvider.overrideWithValue(httpClient),
       ],
       child: MaterialApp(
         locale: const Locale('zh'),
@@ -130,5 +136,40 @@ void main() {
       scrollable: find.descendant(of: licensePage, matching: find.byType(Scrollable)).first,
     );
     expect(find.text('SenseVoice'), findsOneWidget);
+  });
+
+  testWidgets('长按系统信息内的「获取测试版」可拉取 preview 并弹出单渠道下载框', (tester) async {
+    final mock = MockClient((req) async {
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode(<String, Object?>{
+            'tag_name': 'preview',
+            'body': '分支：feat/webdav\n提交：a1b2c3d · 测试包',
+            'assets': <Map<String, Object?>>[
+              <String, Object?>{
+                'name': 'app-release.apk',
+                'browser_download_url':
+                    'https://github.com/mos1128/findR/releases/download/preview/app-release.apk',
+              },
+            ],
+          }),
+        ),
+        200,
+      );
+    });
+
+    await pumpScreen(tester, const AboutScreen(), httpClient: mock);
+
+    await tester.longPress(find.text('Findr'));
+    await settle(tester, frames: 4);
+    expect(find.text('获取测试版'), findsOneWidget);
+
+    await tester.tap(find.text('获取测试版'));
+    await settle(tester, frames: 6);
+
+    expect(find.text('测试版（preview）'), findsOneWidget);
+    expect(find.textContaining('feat/webdav'), findsOneWidget);
+    expect(find.text('GitHub'), findsOneWidget);
+    expect(find.text('Gitee'), findsNothing);
   });
 }

@@ -99,3 +99,56 @@ String maskApiKey(String? key) {
   if (key.length <= 8) return '••••••';
   return '${key.substring(0, 4)}••••${key.substring(key.length - 4)}';
 }
+
+/// WebDAV 密码的存储键。
+///
+/// **刻意独立于 [ApiKeySlot]**：WebDAV 密码只留在本机密钥库，不随 `.findrpack` 导出，
+/// 导入旧备份时也不会被 [keysToRestore] 清空。
+const String kWebDavPasswordStorageKey = 'findr.webdav.password';
+
+/// WebDAV 密码存储端口（测试可换内存实现）。
+abstract interface class WebDavPasswordStore {
+  Future<String?> read();
+
+  /// 传 null 或空串即删除。
+  Future<void> write(String? value);
+}
+
+final class SecureWebDavPasswordStore implements WebDavPasswordStore {
+  const SecureWebDavPasswordStore();
+
+  static const FlutterSecureStorage _storage = FlutterSecureStorage();
+
+  @override
+  Future<String?> read() async {
+    try {
+      return await _storage.read(key: kWebDavPasswordStorageKey);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> write(String? value) async {
+    final next = (value == null || value.isEmpty) ? null : value;
+    if (next == null) {
+      await _storage.delete(key: kWebDavPasswordStorageKey);
+    } else {
+      await _storage.write(key: kWebDavPasswordStorageKey, value: next);
+    }
+  }
+}
+
+final class MemoryWebDavPasswordStore implements WebDavPasswordStore {
+  MemoryWebDavPasswordStore([this._value]);
+
+  String? _value;
+
+  @override
+  Future<String?> read() async => _value;
+
+  @override
+  Future<void> write(String? value) async {
+    _value = (value == null || value.isEmpty) ? null : value;
+  }
+}

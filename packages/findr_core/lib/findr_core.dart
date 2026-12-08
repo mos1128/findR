@@ -37,6 +37,7 @@ export 'backup/format.dart';
 export 'backup/manifest.dart';
 export 'backup/pack.dart';
 export 'backup/types.dart';
+export 'backup/webdav.dart';
 export 'backup/zip.dart';
 export 'cards/badges.dart';
 export 'db/driver.dart';

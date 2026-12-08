@@ -19,10 +19,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../platform/backup.dart';
 import '../../platform/runtime.dart';
-import '../../platform/secure.dart';
 import '../../theme/tokens.dart';
 import '../../ui/kit.dart';
 import '../../ui/runtime_fallback.dart';
+import 'webdav_screen.dart';
 
 class BackupScreen extends ConsumerStatefulWidget {
   const BackupScreen({super.key});
@@ -77,17 +77,6 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     });
   }
 
-  /// 读出本机的全部 Key，随包带走。本机没配就返回空 map。
-  Future<Map<String, String>> _collectSecrets() async {
-    final store = ref.read(apiKeyStoreProvider);
-    final out = <String, String>{};
-    for (final slot in ApiKeySlot.values) {
-      final v = await store.read(slot);
-      if (v != null && v.isNotEmpty) out[slot.storageKey] = v;
-    }
-    return out;
-  }
-
   Future<void> _runExport() async {
     setState(() {
       _busy = true;
@@ -100,7 +89,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         _rt.driver,
         version: _rt.version,
         onPhase: (p) => setState(() => _phase = p),
-        secrets: await _collectSecrets(),
+        secrets: await collectApiSecrets(ref.read(apiKeyStoreProvider)),
       );
       if (!mounted) return;
       setState(() => _exported = out);
@@ -149,7 +138,10 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         picked,
         fullReplace: _lastFullImport,
       );
-      final keys = await _restoreKeys(res.apiKeys);
+      final keys = await restoreApiSecrets(
+        ref.read(apiKeyStoreProvider),
+        res.apiKeys,
+      );
       if (!mounted) return;
       setState(() {
         _picked = null;
@@ -200,28 +192,6 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
   }
 
   void _toast(String message) => showFindrToast(context, message);
-
-  /// 把本机 Key 同步成备份里的状态：有的覆盖，没有的清空。
-  Future<({int restored, int cleared})> _restoreKeys(
-    Map<String, String> incoming,
-  ) async {
-    // “备份里有哪几把就覆盖哪几把、没有就清空”这条规则在 platform/secure.dart 里有单测押着。
-    final plan = keysToRestore(incoming);
-    final store = ref.read(apiKeyStoreProvider);
-    var restored = 0;
-    var cleared = 0;
-    for (final entry in plan.entries) {
-      final before = await store.read(entry.key);
-      if (entry.value == null) {
-        if (before != null && before.isNotEmpty) cleared++;
-        await store.write(entry.key, null);
-      } else {
-        await store.write(entry.key, entry.value);
-        restored++;
-      }
-    }
-    return (restored: restored, cleared: cleared);
-  }
 
   void _dialog(String title, String body) {
     final c = FindrColors.of(context);
@@ -391,6 +361,31 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
               ),
             ),
 
+            // ── WebDAV 云备份 ─────────────────────────────────
+            Panel(
+              title: 'WebDAV',
+              hint: _webDavHint(rt.webdav),
+              child: ListRow(
+                title: 'WebDAV 备份与恢复',
+                subtitle: _webDavSubtitle(rt.webdav),
+                onTap: _busy
+                    ? null
+                    : () async {
+                        await Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const WebDavScreen(),
+                          ),
+                        );
+                        if (mounted) setState(() {});
+                      },
+                right: Icon(
+                  Icons.chevron_right_rounded,
+                  size: 20,
+                  color: FindrColors.of(context).textMuted,
+                ),
+              ),
+            ),
+
             if (_note != null) Notice(text: _note!),
           ],
         ),
@@ -435,6 +430,19 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     if (n < 1024) return '$n B';
     if (n < 1024 * 1024) return '${(n / 1024).toStringAsFixed(1)} KB';
     return '${(n / 1024 / 1024).toStringAsFixed(2)} MB';
+  }
+
+  String _webDavHint(WebDavSettings? cfg) {
+    if (cfg == null || !cfg.configured) return '未配置';
+    if (cfg.lastBackupAt != null) return '上次 ${_fmtWhen(cfg.lastBackupAt!)}';
+    return '已配置';
+  }
+
+  String? _webDavSubtitle(WebDavSettings? cfg) {
+    if (cfg == null || !cfg.configured) return null;
+    final host = Uri.tryParse(cfg.url)?.host ?? cfg.url;
+    final dir = cfg.remoteDir.isEmpty ? '/' : '/${cfg.remoteDir}';
+    return '$host$dir';
   }
 
   String _fmtWhen(String iso) {

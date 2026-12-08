@@ -33,6 +33,7 @@ final class RuntimeState {
     required this.capture,
     required this.search,
     required this.appearance,
+    this.webdav,
     required this.llmKey,
     required this.asrKey,
     required this.version,
@@ -53,6 +54,9 @@ final class RuntimeState {
 
   /// 主题模式：跟随系统 / 亮色 / 暗色。
   final AppearanceSettings appearance;
+
+  /// WebDAV 云备份非机密配置（设备本地，不进备份）；未配置时为 null。
+  final WebDavSettings? webdav;
 
   /// Key 只在内存里过一手，**从不进 DB**。
   final String? llmKey;
@@ -78,6 +82,7 @@ final class RuntimeState {
         capture: capture,
         search: search,
         appearance: appearance,
+        webdav: webdav,
         llmKey: llmKey,
         asrKey: asrKey,
         version: value,
@@ -102,6 +107,7 @@ Future<RuntimeState> openRuntime({
     capture: readCaptureSettings(db),
     search: readSearchSettings(db),
     appearance: readAppearanceSettings(db),
+    webdav: readWebDavSettings(db),
     llmKey: llmKey,
     asrKey: asrKey,
     version: version,
@@ -271,6 +277,11 @@ Future<String> transcribeOnce(RuntimeState rt, String path) async {
 /// Key 存哪。测试里换成 [MemoryApiKeyStore]。
 final apiKeyStoreProvider = Provider<ApiKeyStore>(
   (ref) => const SecureApiKeyStore(),
+);
+
+/// WebDAV 密码存哪。独立于 [apiKeyStoreProvider]，测试里换成 [MemoryWebDavPasswordStore]。
+final webDavPasswordStoreProvider = Provider<WebDavPasswordStore>(
+  (ref) => const SecureWebDavPasswordStore(),
 );
 
 /// 库连接：**整个 App 生命周期只开一次**（反复开关库文件会明显增加启动延迟）。

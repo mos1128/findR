@@ -175,4 +175,47 @@ void main() {
       'https://github.com/mos1128/findR/releases',
     );
   });
+
+  test('preview 测试版解析与单渠道下载（不进 Gitee，支持 GitHub 加速与原站回退）', () async {
+    final mock = MockClient((req) async {
+      expect(req.url.toString(), previewReleaseApiUrl);
+      return _json(
+        _release(
+          tag: 'preview',
+          notes: '分支：feat/webdav\n提交：abc1234 · 增加 WebDAV 手动备份',
+          assets: <Map<String, String>>[
+            <String, String>{
+              'name': 'app-release.apk',
+              'browser_download_url':
+                  'https://github.com/mos1128/findR/releases/download/preview/app-release.apk',
+            },
+          ],
+        ),
+      );
+    });
+
+    final info = await fetchPreviewRelease(client: mock);
+    expect(info, isNotNull);
+    expect(info!.tag, previewTag);
+    expect(info.version, '测试版');
+    expect(info.notes, contains('feat/webdav'));
+
+    final channels = downloadChannels(info, accelPrefix: kUpdateAccelPrefixDefault);
+    expect(channels, hasLength(1));
+    expect(channels.single.name, 'GitHub');
+    expect(
+      channels.single.url,
+      '${kUpdateAccelPrefixDefault}https://github.com/mos1128/findR/releases/download/preview/app-release.apk',
+    );
+    expect(
+      channels.single.fallbackUrls.single,
+      'https://github.com/mos1128/findR/releases/download/preview/app-release.apk',
+    );
+    expect(otherChannel(info, channels.single), isNull);
+
+    // 没有 app-release.apk 附件的空壳 preview 返回 null
+    expect(parsePreviewReleaseInfo(_release(tag: 'preview')), isNull);
+    // 正式版解析器刻意拒绝 preview（隔离正式通道）
+    expect(parseReleaseInfo(_release(tag: 'preview')), isNull);
+  });
 }

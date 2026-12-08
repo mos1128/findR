@@ -18,6 +18,7 @@ import 'package:share_plus/share_plus.dart';
 
 import 'app_paths.dart';
 import 'media.dart';
+import 'secure.dart';
 
 const String backupExt = '.findrpack';
 const String backupMime = 'application/octet-stream';
@@ -278,6 +279,37 @@ Future<ImportResult> importFromPlatformFile(
       // 临时文件删不掉不影响导入结果
     }
   }
+}
+
+/// 读出本机的全部 API Key，随备份包带走。本机没配就返回空 map。
+Future<Map<String, String>> collectApiSecrets(ApiKeyStore store) async {
+  final out = <String, String>{};
+  for (final slot in ApiKeySlot.values) {
+    final v = await store.read(slot);
+    if (v != null && v.isNotEmpty) out[slot.storageKey] = v;
+  }
+  return out;
+}
+
+/// 把本机 API Key 同步成备份里的状态：有的覆盖，没有的清空。
+Future<({int restored, int cleared})> restoreApiSecrets(
+  ApiKeyStore store,
+  Map<String, String> incoming,
+) async {
+  final plan = keysToRestore(incoming);
+  var restored = 0;
+  var cleared = 0;
+  for (final entry in plan.entries) {
+    final before = await store.read(entry.key);
+    if (entry.value == null) {
+      if (before != null && before.isNotEmpty) cleared++;
+      await store.write(entry.key, null);
+    } else {
+      await store.write(entry.key, entry.value);
+      restored++;
+    }
+  }
+  return (restored: restored, cleared: cleared);
 }
 
 /// 从内存字节导入（测试与自检用；UI 走 [importFromPlatformFile] 的流式路径）。

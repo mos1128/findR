@@ -29,10 +29,11 @@
 ```bash
 flutter analyze && flutter test              # 全量（app + core）
 cd packages/findr_core && dart test          # 只测 core（快）
-bash release.sh                              # 发版
+bash scripts/preview.sh                      # 发测试版（preview 预发布，不影响正式用户）
+bash release.sh                              # 发正式版
 ```
 
-**基线不许破**：core 344 条 + app 188 条，静态分析干净。
+**基线不许破**：core 355 条 + app 193 条，静态分析干净。
 
 ## 关键约束
 
@@ -61,7 +62,8 @@ magic "FINDR" (5 字节) + 版本 u16 (=1) + 标准 ZIP
 - 完整性全靠 ZIP 的 CRC32
 - 导出/导入都走流式：导出按块写盘；导入先校验全部成员 CRC，再逐个写入（峰值内存 = 单个媒体文件）
 - 导入两种模式：增量（同 id 新的胜、分类/位置重名保留本机、本地独有保留）与全量（先清空本机用户数据与媒体，再完整使用备份）
-- 设置项与 API Key 两种模式都全量覆盖：备份里没有的设置键回默认值（`update_check_at` / `update_latest_tag` 这类设备本地状态除外，始终保留本机值），备份里没有的 Key 清空本机
+- 设置项与 API Key 两种模式都全量覆盖：备份里没有的设置键回默认值（`update_check_at` / `update_latest_tag` / `recent_searches` / `webdav` 这类设备本地状态除外，始终保留本机值），备份里没有的 Key 清空本机
+- **WebDAV 手动备份（V1）**：复用同一套流式 `.findrpack` 打包/导入引擎（`packages/findr_core/lib/backup/webdav.dart` + `lib/platform/webdav_backup.dart`）；WebDAV 连接配置存设备本地 `webdav` 键、密码独立存安全存储（`WebDavPasswordStore`，键 `findr.webdav.password`），两者均不进 `.findrpack`，导入旧备份不会覆盖或清空本机 WebDAV 配置与密码
 
 ### 数据库
 - 表：`cards` / `card_messages` / `locations` / `categories` / `aliases` / `settings` / FTS 影子表
@@ -109,7 +111,22 @@ bash release.sh
 # → 等 CI 出包（十几分钟）→ 本机建 Gitee 发行版 → 传附件 → 按字节数校验 → 清旧版
 ```
 
-**CI 自动**（`.github/workflows/flutter.yml`）：跑测试（core 344 条 + app 188 条，约 2.5 分钟）→ 构建 APK → 发 GitHub 发布 → 镜像代码到 Gitee。**Gitee 的发行版 CI 不碰。**
+**CI 自动**（`.github/workflows/flutter.yml`）：跑测试（core 355 条 + app 193 条，约 2.5 分钟）→ 构建 APK → 发 GitHub 发布 → 镜像代码到 Gitee。**Gitee 的发行版 CI 不碰。**
+
+### 发测试版（preview，不影响正式用户）
+
+```bash
+bash scripts/preview.sh              # 推当前分支并触发 CI 构建 preview 测试包
+SKIP_TESTS=1 bash scripts/preview.sh # 跳过本地测试（CI 仍会完整跑一遍）
+```
+
+- **机制**：通过 GitHub Actions 的 `workflow_dispatch`（可在任意分支触发）走同一套测试、三道产物断言与**正式签名证书**，编完后强推固定 `preview` tag 并覆盖更新 GitHub 上的 `preview` 预发布（`prerelease: true` + `make_latest: false`）。
+- **与正式版完全隔离**：
+  - GitHub 的 `/releases/latest` 自动跳过 pre-release；
+  - `preview` 不上 Gitee，也不以 `v` 开头（不会递归触发 CI）；
+  - App 正式版解析器 `parseVersionTag` 只认纯数字 `vX.Y.Z`，彻底忽略 `preview`。
+- **手机端一键安装**：打开「设置 → 关于 Findr → **长按 `Findr`**（弹出系统信息）→ **获取测试版** → 点 `GitHub`」，复用已配置的 `gh-proxy` 加速下载与系统安装器（每次均强制重下，避免误装旧缓存）。
+- 注：如果手机里还是首次引入该入口之前的旧版，仅第一次需从 `https://github.com/mos1128/findR/releases/tag/preview` 手动下载安装，之后全部可在 App 内更新。
 
 **CI 跑在什么环境上**：GitHub 托管的 `ubuntu-24.04` runner。每次都是**全新虚拟机、跑完即销毁** —— 什么都不会留到下一次（不用 Actions 缓存，理由见下）。镜像由 GitHub **每周重建**，`ubuntu-24.04` 这个标签一直指向最新一版，所以它预装的版本会慢慢往前漂（换 Ubuntu 大版本才会新增 `ubuntu-26.04` 这类标签，不会悄悄升级）。
 

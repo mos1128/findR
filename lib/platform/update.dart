@@ -52,6 +52,12 @@ const String giteeRepoUrl = 'https://gitee.com/ms6/findR';
 const String githubRepoUrl = 'https://github.com/mos1128/findR';
 const String releasePageUrl = '$giteeRepoUrl/releases';
 
+/// 固定测试版预发布（仅 GitHub，不上 Gitee、不进 `/releases/latest`）。
+const String previewTag = 'preview';
+const String previewReleaseApiUrl =
+    'https://api.github.com/repos/mos1128/findR/releases/tags/preview';
+const String previewReleasePageUrl = '$githubRepoUrl/releases/tag/preview';
+
 /// 一个下载渠道（弹窗里一个按钮）。
 final class UpdateChannel {
   const UpdateChannel({
@@ -147,6 +153,73 @@ Future<UpdateInfo?> fetchReleaseInfo(http.Client client, String url, Duration ti
   }
 }
 
+/// 解析固定 `preview` 预发布接口响应。
+///
+/// 刻意不走 `parseReleaseInfo`（后者只认纯数字正式版本 tag，以彻底隔离正式通道）。
+/// 只有当 `tag_name == 'preview'` 且附件中确实存在 `app-release.apk` 时才返回结果。
+UpdateInfo? parsePreviewReleaseInfo(String body) {
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(body);
+  } on FormatException {
+    return null;
+  }
+  if (decoded is! Map<String, dynamic>) return null;
+
+  final rawTag = decoded['tag_name'];
+  if (rawTag is! String || rawTag.trim() != previewTag) return null;
+
+  final assets = <UpdateAsset>[];
+  final rawAssets = decoded['assets'];
+  if (rawAssets is List) {
+    for (final item in rawAssets) {
+      if (item is! Map) continue;
+      final name = item['name'];
+      final url = item['browser_download_url'];
+      if (name is! String || url is! String) continue;
+      final trimmedName = name.trim();
+      final trimmedUrl = url.trim();
+      if (trimmedName.isEmpty || !trimmedUrl.startsWith('http')) continue;
+      assets.add(UpdateAsset(name: trimmedName, url: trimmedUrl));
+    }
+  }
+  if (!assets.any((a) => a.name == apkAssetName)) return null;
+
+  final rawBody = decoded['body'];
+  return UpdateInfo(
+    tag: previewTag,
+    version: '测试版',
+    build: 0,
+    notes: rawBody is String && rawBody.trim().isNotEmpty ? rawBody.trim() : null,
+    assets: assets,
+  );
+}
+
+/// 读取 GitHub 上的最新 `preview` 测试版。查不到（404 / 断网 / 无附件）返回 `null`。
+Future<UpdateInfo?> fetchPreviewRelease({
+  String url = previewReleaseApiUrl,
+  http.Client? client,
+  Duration timeout = updateSourceTimeout,
+}) async {
+  final own = client == null ? http.Client() : null;
+  final c = client ?? own!;
+  try {
+    final res = await c.get(
+      Uri.parse(url),
+      headers: const <String, String>{
+        'User-Agent': 'findr-app',
+        'Accept': 'application/json',
+      },
+    ).timeout(timeout);
+    if (res.statusCode != 200) return null;
+    return parsePreviewReleaseInfo(utf8.decode(res.bodyBytes, allowMalformed: true));
+  } catch (_) {
+    return null;
+  } finally {
+    own?.close();
+  }
+}
+
 /// 弹窗里的下载渠道：Gitee 在前（国内直连稳），GitHub 在后（国外用户）。
 ///
 /// 地址优先用发布里挂的**附件地址**（那是服务端自己给的，最不容易拼错）；
@@ -155,18 +228,24 @@ Future<UpdateInfo?> fetchReleaseInfo(http.Client client, String url, Duration ti
 /// [accelPrefix] 非空时 GitHub 这一路先走加速镜像（前缀 + 原始地址），
 /// 失败自动回原站 —— 界面仍是一个按钮。前缀由设置提供（默认 `gh-proxy.com`），
 /// 用户也可以填自己搭的。
+///
+/// 测试版（`preview`）只在 GitHub 上发布，只返回 GitHub 渠道，避免失败卡片误导去 Gitee。
 List<UpdateChannel> downloadChannels(UpdateInfo info, {String? accelPrefix}) {
   final github = _downloadUrl(info, githubRepoUrl, 'github.com');
   final accel = accelPrefix != null &&
       accelPrefix.isNotEmpty &&
       github.startsWith('https://github.com/');
+  final githubChannel = UpdateChannel(
+    name: 'GitHub',
+    url: accel ? '$accelPrefix$github' : github,
+    fallbackUrls: accel ? <String>[github] : const <String>[],
+  );
+  if (info.tag == previewTag) {
+    return <UpdateChannel>[githubChannel];
+  }
   return <UpdateChannel>[
     UpdateChannel(name: 'Gitee', url: _downloadUrl(info, giteeRepoUrl, 'gitee.com')),
-    UpdateChannel(
-      name: 'GitHub',
-      url: accel ? '$accelPrefix$github' : github,
-      fallbackUrls: accel ? <String>[github] : const <String>[],
-    ),
+    githubChannel,
   ];
 }
 
