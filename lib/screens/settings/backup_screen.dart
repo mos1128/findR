@@ -432,8 +432,8 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     return '${(n / 1024 / 1024).toStringAsFixed(2)} MB';
   }
 
-  String _webDavHint(WebDavSettings? cfg) {
-    if (cfg == null || !cfg.configured) return '未配置';
+  String? _webDavHint(WebDavSettings? cfg) {
+    if (cfg == null || !cfg.configured) return null;
     if (cfg.lastBackupAt != null) return '上次 ${_fmtWhen(cfg.lastBackupAt!)}';
     return '已配置';
   }

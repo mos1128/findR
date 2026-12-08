@@ -250,6 +250,10 @@ void main() {
     );
     await _settle(tester);
 
+    // 未配置时不显示冗余的「服务器配置 / 未配置」标题
+    expect(find.text('服务器配置'), findsNothing);
+    expect(find.text('未配置'), findsNothing);
+
     // 填服务器地址、用户名与密码
     final fields = find.byType(TextField);
     await tester.enterText(fields.at(0), 'https://dav.example.com/dav/');
@@ -304,6 +308,11 @@ void main() {
     await _settle(tester);
 
     final fields = find.byType(TextField);
+    // 格式不合法（缺少协议头）时只提示错误，不误亮「仍然保存」
+    await tester.enterText(fields.at(0), 'dav.example.com');
+    await _tapVisible(tester, find.text('测试并保存'));
+    expect(find.text('仍然保存'), findsNothing);
+
     await tester.enterText(fields.at(0), 'https://dav.example.com/dav/');
     await tester.enterText(fields.at(1), 'bad@example.com');
     await tester.enterText(fields.at(2), 'wrong');

@@ -134,7 +134,8 @@ void main() {
         if (req.method == 'PROPFIND' && req.url.path == '/dav/') {
           return http.Response('', 207);
         }
-        if (req.method == 'PROPFIND' && req.url.path == '/dav/backups/findR/') {
+        if (req.method == 'PROPFIND' &&
+            (req.url.path == '/dav/backups/findR/' || req.url.path == '/dav/backups/')) {
           return http.Response('', 404);
         }
         if (req.method == 'MKCOL') {
@@ -149,6 +150,7 @@ void main() {
       expect(calls, <String>[
         'PROPFIND /dav/',
         'PROPFIND /dav/backups/findR/',
+        'PROPFIND /dav/backups/',
         'MKCOL /dav/backups/',
         'MKCOL /dav/backups/findR/',
       ]);

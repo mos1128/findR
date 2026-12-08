@@ -44,6 +44,7 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
 
   bool _testing = false;
   String? _testError;
+  bool _canForceSave = false;
   bool _testPassed = false;
 
   bool _uploading = false;
@@ -121,9 +122,10 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
   );
 
   void _onFieldChanged() {
-    if (_testError != null || _testPassed) {
+    if (_testError != null || _canForceSave || _testPassed) {
       setState(() {
         _testError = null;
+        _canForceSave = false;
         _testPassed = false;
       });
     }
@@ -139,15 +141,18 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
       normalizeWebDavDirSegments(draft.remoteDir);
     } on WebDavException catch (e) {
       setState(() {
-        _testError = e.message;
+        _testError = null;
+        _canForceSave = false;
         _testPassed = false;
       });
+      _toast(e.message, error: true);
       return;
     }
 
     setState(() {
       _testing = true;
       _testError = null;
+      _canForceSave = false;
       _testPassed = false;
     });
 
@@ -162,6 +167,7 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
       setState(() {
         _testPassed = testFirst;
         _testError = null;
+        _canForceSave = false;
         _configExpanded = false;
         // 服务器或目录可能变了，旧列表作废
         _listLoaded = false;
@@ -171,10 +177,21 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
       _toast(testFirst ? '连接通过，WebDAV 配置已保存' : 'WebDAV 配置已保存');
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _testError = plainError(e);
-        _testPassed = false;
-      });
+      final msg = plainError(e);
+      if (testFirst) {
+        setState(() {
+          _testError = msg;
+          _canForceSave = true;
+          _testPassed = false;
+        });
+      } else {
+        setState(() {
+          _testError = msg;
+          _canForceSave = true;
+          _testPassed = false;
+        });
+        _toast('保存失败：$msg', error: true);
+      }
     } finally {
       if (mounted) setState(() => _testing = false);
     }
@@ -202,6 +219,7 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
       _keepCount = WebDavSettings.defaultKeepCount;
       _configExpanded = true;
       _testError = null;
+      _canForceSave = false;
       _testPassed = false;
       _uploadOutcome = null;
       _listLoaded = false;
@@ -651,7 +669,6 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
       final keepLabel = saved.keepCount == 0 ? '不限份数' : '保留 ${saved.keepCount} 份';
       return Panel(
         title: '服务器配置',
-        hint: '已保存',
         child: ListRow(
           title: host,
           subtitle: '目录 $dir · $keepLabel',
@@ -668,15 +685,14 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
     }
 
     return Panel(
-      title: '服务器配置',
-      hint: configured ? '编辑中' : '未配置',
+      title: configured ? '服务器配置' : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           FindrField(
             label: '服务器地址',
             controller: _url,
-            placeholder: 'https://dav.example.com/dav/',
+            placeholder: 'https://dav.example.com',
             keyboardType: TextInputType.url,
             enabled: !_busy,
             onChanged: (_) => _onFieldChanged(),
@@ -685,7 +701,6 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
           FindrField(
             label: '用户名',
             controller: _username,
-            placeholder: '账号或邮箱',
             enabled: !_busy,
             onChanged: (_) => _onFieldChanged(),
           ),
@@ -693,7 +708,6 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
           FindrField(
             label: '密码',
             controller: _password,
-            placeholder: '应用密码或登录密码',
             obscure: _obscurePassword,
             enabled: !_busy,
             onChanged: (_) => _onFieldChanged(),
@@ -743,12 +757,14 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
           if (_testError != null) ...<Widget>[
             const SizedBox(height: Spacing.three),
             Notice(title: '连接失败', tone: NoticeTone.danger, text: _testError!),
-            const SizedBox(height: Spacing.two),
-            FindrButton(
-              title: '仍然保存',
-              variant: FindrButtonVariant.secondary,
-              onPressed: _busy ? null : () => _saveConfig(testFirst: false),
-            ),
+            if (_canForceSave) ...<Widget>[
+              const SizedBox(height: Spacing.two),
+              FindrButton(
+                title: '仍然保存',
+                variant: FindrButtonVariant.secondary,
+                onPressed: _busy ? null : () => _saveConfig(testFirst: false),
+              ),
+            ],
           ],
           if (configured) ...<Widget>[
             const SizedBox(height: Spacing.two),

@@ -174,8 +174,12 @@ jobs:
         run: |
           set -euo pipefail
           pub="$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}')"
-          echo "pubspec 版本：$pub ⇒ 发布 tag：v$pub"
+          short_sha="$(git rev-parse --short HEAD)"
+          built_at="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')"
+          echo "pubspec 版本：$pub ⇒ 发布 tag：v$pub（commit：$short_sha）"
           echo "value=$pub" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$short_sha" >> "$GITHUB_OUTPUT"
+          echo "built_at=$built_at" >> "$GITHUB_OUTPUT"
 
       # ── 正式签名 ────────────────────────────────────────────────────────────
       # 证书与密码只存在仓库密钥里：KEYSTORE_BASE64（.jks 的 base64）+ 三个口令。
@@ -205,19 +209,34 @@ jobs:
           echo "证书已就位：$(wc -c < android/app/findr-release.jks) 字节"
 
       - name: Build release APK
+        env:
+          IS_PREVIEW: ${{ github.event_name == 'workflow_dispatch' }}
+          BUILD_COMMIT: ${{ steps.ver.outputs.short_sha }}
+          BUILD_TIME: ${{ steps.ver.outputs.built_at }}
         run: |
           # 只编 arm64-v8a：现代手机全是 arm64。Flutter 这边的开关是 --target-platform
           # （RN 那边是 -PreactNativeArchitectures，名字不同、作用一样）。
           # 注意产物名是 `app-release.apk` —— **带 ABI 后缀的 `app-<abi>-release.apk`
           # 只在 `--split-per-abi` 下才有**，别去赌名字（第一次就是栽在这上面）。
           #
+          # 测试版（workflow_dispatch）额外注入编译期指纹（`--dart-define`），
+          # 不改动 pubspec.yaml 版本号与 Android versionCode；正式版不传。
+          #
           # 重试兜底：历史上有三次发版红在这里，都是 Gradle **配置期**的网络抖动
           # （v1.0.31 插件门户还没同步 kotlin-gradle-plugins-bom 2.2.21；v1.0.33
           #  repo.maven.apache.org 返回 429），几十秒内就暴露、三十秒后重来基本能过。
           # 真问题（代码 / 依赖冲突 / 签名 / NDK）三次都过不去，照样红。
+          extra_args=()
+          if [ "${IS_PREVIEW:-false}" = "true" ]; then
+            extra_args+=(
+              "--dart-define=FINDR_CHANNEL=preview"
+              "--dart-define=FINDR_COMMIT=${BUILD_COMMIT}"
+              "--dart-define=FINDR_BUILT_AT=${BUILD_TIME}"
+            )
+          fi
           for i in 1 2 3; do
             echo "::group::构建尝试 $i/3"
-            if flutter build apk --release --target-platform android-arm64; then
+            if flutter build apk --release --target-platform android-arm64 "${extra_args[@]}"; then
               echo "::endgroup::"
               exit 0
             fi
@@ -379,9 +398,9 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: |
           set -euo pipefail
-          short_sha="$(git rev-parse --short HEAD)"
+          short_sha="${{ steps.ver.outputs.short_sha }}"
           subject="$(git log -1 --pretty=%s)"
-          built_at="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')"
+          built_at="${{ steps.ver.outputs.built_at }}"
           mkdir -p build
           {
             echo "分支：${{ github.ref_name }}"

@@ -14,6 +14,7 @@ import 'package:findr_core/findr_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../platform/build_info.dart';
 import '../../platform/runtime.dart';
 import '../../selfcheck/self_check_screen.dart';
 import '../../state/update_check.dart';
@@ -108,7 +109,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void _toast(String message) => showFindrToast(context, message);
 
   /// 版本展示串（与「关于 Findr」页口径一致）。
-  String _versionLabel(RuntimeState rt) => rt.version ?? '1.0.0';
+  String _versionLabel(RuntimeState rt) => formatDisplayVersion(rt.version ?? '1.0.0');
 
   Future<void> _push(Widget screen) async {
     await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => screen));

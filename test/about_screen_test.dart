@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:findr_app/platform/app_paths.dart';
+import 'package:findr_app/platform/build_info.dart';
 import 'package:findr_app/platform/runtime.dart';
 import 'package:findr_app/platform/secure.dart';
 import 'package:findr_app/screens/settings/about_screen.dart';
@@ -171,5 +172,17 @@ void main() {
     expect(find.textContaining('feat/webdav'), findsOneWidget);
     expect(find.text('GitHub'), findsOneWidget);
     expect(find.text('Gitee'), findsNothing);
+  });
+
+  test('formatDisplayVersion：正式版只显示版本号，测试版附带 preview 与短 commit', () {
+    expect(formatDisplayVersion('1.1.0', channel: '', commit: 'd98f745'), '1.1.0');
+    expect(
+      formatDisplayVersion('1.1.0', channel: 'preview', commit: 'd98f745'),
+      '1.1.0 (preview · d98f745)',
+    );
+    expect(
+      formatDisplayVersion('1.1.0', channel: 'preview', commit: ''),
+      '1.1.0 (preview)',
+    );
   });
 }

@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../platform/build_info.dart';
 import '../../platform/runtime.dart';
 import '../../platform/update.dart';
 import '../../state/update_check.dart';
@@ -112,8 +113,9 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
 
   void _toast(String message) => showFindrToast(context, message);
 
-  /// 版本展示串。**只显示版本号**，不再挂「（+构建号）」；构建号仍参与「检查更新」的比较。
-  String _versionLabel(RuntimeState rt) => rt.version ?? '1.0.0';
+  /// 版本展示串。正式版只显示版本号；测试版追加 `(preview · <sha>)`，
+  /// 正式更新检查仍只使用原始 `rt.version`。
+  String _versionLabel(RuntimeState rt) => formatDisplayVersion(rt.version ?? '1.0.0');
 
   /// 打开外部链接。**失败要说话** —— 静默失败会被当成「点了没反应」。
   Future<void> _openUrl(String url) async {
@@ -138,6 +140,7 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
         content: SelectableText(
           '数据库文件：\n${rt.dbPath}\n\n'
           '版本号：${_versionLabel(rt)}\n'
+          '${kBuildTime.isNotEmpty ? '构建时间：$kBuildTime (UTC+8)\n' : ''}'
           '图片处理：长边 ≤1600px，WebP 质量 0.8\n'
           '单卡图片上限：${rt.capture.maxAnalyzeImages} 张',
           style: TextStyle(fontSize: 12, height: 1.6, color: c.textSecondary),

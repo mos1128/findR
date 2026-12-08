@@ -33,7 +33,7 @@ bash scripts/preview.sh                      # 发测试版（preview 预发布�
 bash release.sh                              # 发正式版
 ```
 
-**基线不许破**：core 355 条 + app 193 条，静态分析干净。
+**基线不许破**：core 355 条 + app 194 条，静态分析干净。
 
 ## 关键约束
 
@@ -111,7 +111,7 @@ bash release.sh
 # → 等 CI 出包（十几分钟）→ 本机建 Gitee 发行版 → 传附件 → 按字节数校验 → 清旧版
 ```
 
-**CI 自动**（`.github/workflows/flutter.yml`）：跑测试（core 355 条 + app 193 条，约 2.5 分钟）→ 构建 APK → 发 GitHub 发布 → 镜像代码到 Gitee。**Gitee 的发行版 CI 不碰。**
+**CI 自动**（`.github/workflows/flutter.yml`）：跑测试（core 355 条 + app 194 条，约 2.5 分钟）→ 构建 APK → 发 GitHub 发布 → 镜像代码到 Gitee。**Gitee 的发行版 CI 不碰。**
 
 ### 发测试版（preview，不影响正式用户）
 
@@ -125,6 +125,7 @@ SKIP_TESTS=1 bash scripts/preview.sh # 跳过本地测试（CI 仍会完整跑�
   - GitHub 的 `/releases/latest` 自动跳过 pre-release；
   - `preview` 不上 Gitee，也不以 `v` 开头（不会递归触发 CI）；
   - App 正式版解析器 `parseVersionTag` 只认纯数字 `vX.Y.Z`，彻底忽略 `preview`。
+- **版本标识**：不改 `pubspec.yaml` 与 `versionCode`，由 CI 在测试版构建时通过 `--dart-define` 自动注入 `FINDR_CHANNEL=preview`、`FINDR_COMMIT` 与 `FINDR_BUILT_AT`；手机端「关于 Findr」展示 `1.1.0 (preview · <sha>)`，方便直接与云端 `preview` 说明比对新旧。
 - **手机端一键安装**：打开「设置 → 关于 Findr → **长按 `Findr`**（弹出系统信息）→ **获取测试版** → 点 `GitHub`」，复用已配置的 `gh-proxy` 加速下载与系统安装器（每次均强制重下，避免误装旧缓存）。
 - 注：如果手机里还是首次引入该入口之前的旧版，仅第一次需从 `https://github.com/mos1128/findR/releases/tag/preview` 手动下载安装，之后全部可在 App 内更新。
 

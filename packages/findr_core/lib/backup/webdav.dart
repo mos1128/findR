@@ -223,9 +223,29 @@ final class WebDavClient {
       throw _statusError('无法检查远端目录', check.statusCode);
     }
 
-    // 逐级创建缺失目录
+    // 逐级创建缺失目录：多级路径先检查中间层是否已存在，避免对只读父目录误发 MKCOL 报 403
     for (var i = 1; i <= segments.length; i++) {
       final subUri = resolveWebDavDirUri(baseUri, segments.sublist(0, i));
+      if (i < segments.length) {
+        final subCheck = await _sendMeta(
+          client,
+          cfg,
+          method: 'PROPFIND',
+          uri: subUri,
+          extraHeaders: const <String, String>{
+            'Depth': '0',
+            'Content-Type': 'application/xml; charset=utf-8',
+          },
+          body: _propfindBody,
+        );
+        if (subCheck.statusCode == 207 ||
+            (subCheck.statusCode >= 200 && subCheck.statusCode < 300)) {
+          continue;
+        }
+        if (subCheck.statusCode != 404) {
+          throw _statusError('无法检查远端目录', subCheck.statusCode);
+        }
+      }
       final mk = await _sendMeta(client, cfg, method: 'MKCOL', uri: subUri);
       // 201 Created / 200 OK / 204 No Content / 405 Method Not Allowed（部分服务端对已存在目录返回 405）
       if (mk.statusCode == 201 ||
