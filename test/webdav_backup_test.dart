@@ -17,7 +17,7 @@ import 'package:findr_app/platform/runtime.dart';
 import 'package:findr_app/platform/secure.dart';
 import 'package:findr_app/platform/update_install.dart';
 import 'package:findr_app/platform/webdav_backup.dart';
-import 'package:findr_app/screens/settings/webdav_screen.dart';
+import 'package:findr_app/screens/settings/backup_screen.dart';
 import 'package:findr_app/theme/tokens.dart';
 import 'package:findr_core/findr_core.dart';
 import 'package:flutter/material.dart';
@@ -225,7 +225,7 @@ void main() {
     }
   });
 
-  testWidgets('WebDavScreen：配置测试通过 → 上传备份 → 读取云端列表 → 恢复', (tester) async {
+  testWidgets('BackupScreen 切换到 WebDAV：配置测试通过 → 上传备份 → 读取云端列表 → 恢复', (tester) async {
     final server = _FakeWebDavServer();
     final apiKeys = MemoryApiKeyStore();
     final webdavPwd = MemoryWebDavPasswordStore();
@@ -244,11 +244,16 @@ void main() {
         ],
         child: MaterialApp(
           theme: buildFindrTheme(Brightness.dark),
-          home: const WebDavScreen(),
+          home: const BackupScreen(),
         ),
       ),
     );
     await _settle(tester);
+
+    // 默认在「本地」标签，切到「WebDAV」标签无需跳转二级页
+    expect(find.text('导出并分享'), findsOneWidget);
+    await tester.tap(find.text('WebDAV'));
+    await _settle(tester, frames: 4);
 
     // 未配置时不显示冗余的「服务器配置 / 未配置」标题
     expect(find.text('服务器配置'), findsNothing);
@@ -283,7 +288,7 @@ void main() {
     expect(find.textContaining('导入完成 · 备份来自'), findsOneWidget);
   });
 
-  testWidgets('WebDavScreen：认证失败展示错误与「仍然保存」逃生口', (tester) async {
+  testWidgets('BackupScreen WebDAV：认证失败展示错误与「仍然保存」逃生口', (tester) async {
     final server = _FakeWebDavServer()..failAuth = true;
     final webdavPwd = MemoryWebDavPasswordStore();
 
@@ -301,7 +306,7 @@ void main() {
         ],
         child: MaterialApp(
           theme: buildFindrTheme(Brightness.dark),
-          home: const WebDavScreen(),
+          home: const BackupScreen(initialChannel: BackupChannel.webdav),
         ),
       ),
     );

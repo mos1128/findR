@@ -1,7 +1,7 @@
-/// WebDAV 手动云备份与恢复。
+/// WebDAV 手动云备份与恢复面板（内嵌于 [BackupScreen] 的 WebDAV 标签页）。
 ///
-/// V1 仅做手动快照：复用本地 `.findrpack` 流式打包与流式导入引擎，
-/// 通过 WebDAV 上传到用户自选的云盘或 NAS，或从云端拉取指定备份恢复。
+/// 复用本地 `.findrpack` 流式打包与流式导入引擎，通过 WebDAV 上传到用户自选的云盘或 NAS，
+/// 或从云端拉取指定备份恢复。
 ///
 /// 两条边界：
 /// 1. WebDAV 连接配置属于设备本地设置（`deviceLocalSettingKeys`），密码独立存在
@@ -20,18 +20,20 @@ import '../../platform/runtime.dart';
 import '../../platform/webdav_backup.dart';
 import '../../theme/tokens.dart';
 import '../../ui/kit.dart';
-import '../../ui/runtime_fallback.dart';
 
 const List<int> _keepOptions = <int>[3, 5, 10, 0];
 
-class WebDavScreen extends ConsumerStatefulWidget {
-  const WebDavScreen({super.key});
+class WebDavBackupSection extends ConsumerStatefulWidget {
+  const WebDavBackupSection({super.key, this.onBusyChanged});
+
+  /// 通知外层 [BackupScreen] 当前是否有进行中的网络/导入任务，用于锁定返回与切换。
+  final ValueChanged<bool>? onBusyChanged;
 
   @override
-  ConsumerState<WebDavScreen> createState() => _WebDavScreenState();
+  ConsumerState<WebDavBackupSection> createState() => _WebDavBackupSectionState();
 }
 
-class _WebDavScreenState extends ConsumerState<WebDavScreen> {
+class _WebDavBackupSectionState extends ConsumerState<WebDavBackupSection> {
   final _url = TextEditingController();
   final _username = TextEditingController();
   final _password = TextEditingController();
@@ -66,6 +68,7 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
   ImportResult? _imported;
   ({int restored, int cleared})? _keyRestore;
 
+  bool _lastNotifiedBusy = false;
   bool get _busy => _testing || _uploading || _loadingList || _restoring;
 
   RuntimeState get _rt {
@@ -74,8 +77,24 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
     return v;
   }
 
+  void _syncBusy() {
+    final now = _busy;
+    if (now != _lastNotifiedBusy) {
+      _lastNotifiedBusy = now;
+      widget.onBusyChanged?.call(now);
+    }
+  }
+
+  void _setStateAndSync(VoidCallback fn) {
+    setState(fn);
+    _syncBusy();
+  }
+
   @override
   void dispose() {
+    if (_lastNotifiedBusy) {
+      widget.onBusyChanged?.call(false);
+    }
     _url.dispose();
     _username.dispose();
     _password.dispose();
@@ -149,7 +168,7 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
       return;
     }
 
-    setState(() {
+    _setStateAndSync(() {
       _testing = true;
       _testError = null;
       _canForceSave = false;
@@ -164,7 +183,7 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
       await ref.read(webDavPasswordStoreProvider).write(password);
       await ref.read(runtimeProvider.notifier).refresh();
       if (!mounted) return;
-      setState(() {
+      _setStateAndSync(() {
         _testPassed = testFirst;
         _testError = null;
         _canForceSave = false;
@@ -178,22 +197,16 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
     } catch (e) {
       if (!mounted) return;
       final msg = plainError(e);
-      if (testFirst) {
-        setState(() {
-          _testError = msg;
-          _canForceSave = true;
-          _testPassed = false;
-        });
-      } else {
-        setState(() {
-          _testError = msg;
-          _canForceSave = true;
-          _testPassed = false;
-        });
+      setState(() {
+        _testError = msg;
+        _canForceSave = true;
+        _testPassed = false;
+      });
+      if (!testFirst) {
         _toast('保存失败：$msg', error: true);
       }
     } finally {
-      if (mounted) setState(() => _testing = false);
+      if (mounted) _setStateAndSync(() => _testing = false);
     }
   }
 
@@ -237,7 +250,7 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
       return;
     }
 
-    setState(() {
+    _setStateAndSync(() {
       _uploading = true;
       _uploadPhase = WebDavUploadPhase.packing;
       _uploadPercent = 0;
@@ -277,7 +290,7 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
       if (mounted) _dialog('上传失败', plainError(e));
     } finally {
       if (mounted) {
-        setState(() {
+        _setStateAndSync(() {
           _uploading = false;
           _uploadPhase = null;
         });
@@ -293,7 +306,7 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
       return;
     }
 
-    setState(() {
+    _setStateAndSync(() {
       _loadingList = true;
       _listError = null;
     });
@@ -313,7 +326,7 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
       if (!mounted) return;
       setState(() => _listError = plainError(e));
     } finally {
-      if (mounted) setState(() => _loadingList = false);
+      if (mounted) _setStateAndSync(() => _loadingList = false);
     }
   }
 
@@ -334,7 +347,7 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
       if (!yes || !mounted) return;
     }
 
-    setState(() {
+    _setStateAndSync(() {
       _restoring = true;
       _restoringFile = file.name;
       _restorePhase = WebDavRestorePhase.downloading;
@@ -379,7 +392,7 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
       }
     } finally {
       if (mounted) {
-        setState(() {
+        _setStateAndSync(() {
           _restoring = false;
           _restoringFile = null;
           _restorePhase = null;
@@ -402,7 +415,7 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
     );
     if (!yes || !mounted) return;
 
-    setState(() => _loadingList = true);
+    _setStateAndSync(() => _loadingList = true);
     try {
       final password = (await ref.read(webDavPasswordStoreProvider).read()) ?? '';
       await ref
@@ -416,7 +429,7 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
     } catch (e) {
       if (mounted) _dialog('删除失败', plainError(e));
     } finally {
-      if (mounted) setState(() => _loadingList = false);
+      if (mounted) _setStateAndSync(() => _loadingList = false);
     }
   }
 
@@ -475,11 +488,8 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final runtimeState = ref.watch(runtimeProvider);
-    final rt = runtimeState.value;
-    if (rt == null) {
-      return RuntimeFallback(title: 'WebDAV 备份', state: runtimeState);
-    }
+    final rt = ref.watch(runtimeProvider).value;
+    if (rt == null) return const SizedBox.shrink();
     if (!_loaded) {
       unawaited(_loadOnce(rt));
     }
@@ -487,28 +497,17 @@ class _WebDavScreenState extends ConsumerState<WebDavScreen> {
     final saved = rt.webdav;
     final configured = saved != null && saved.configured;
 
-    return PopScope(
-      canPop: !_busy,
-      onPopInvokedWithResult: (didPop, result) {
-        if (didPop) return;
-        _toast('正在处理，完成后会自动结束');
-      },
-      child: Scaffold(
-        appBar: const FindrTopBar(title: 'WebDAV 备份'),
-        body: ScreenBody.column(
-          padding: const EdgeInsets.fromLTRB(
-            Spacing.four,
-            Spacing.four,
-            Spacing.four,
-            Spacing.six,
-          ),
-          children: <Widget>[
-            if (configured) _buildUploadPanel(saved),
-            if (configured) _buildRestorePanel(),
-            _buildConfigPanel(saved),
-          ],
-        ),
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (configured) ...<Widget>[
+          _buildUploadPanel(saved),
+          const SizedBox(height: Spacing.three),
+          _buildRestorePanel(),
+          const SizedBox(height: Spacing.three),
+        ],
+        _buildConfigPanel(saved),
+      ],
     );
   }
 

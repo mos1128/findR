@@ -22,22 +22,36 @@ import '../../platform/runtime.dart';
 import '../../theme/tokens.dart';
 import '../../ui/kit.dart';
 import '../../ui/runtime_fallback.dart';
-import 'webdav_screen.dart';
+import 'webdav_section.dart';
+
+enum BackupChannel { local, webdav }
 
 class BackupScreen extends ConsumerStatefulWidget {
-  const BackupScreen({super.key});
+  const BackupScreen({super.key, this.initialChannel = BackupChannel.local});
+
+  final BackupChannel initialChannel;
 
   @override
   ConsumerState<BackupScreen> createState() => _BackupScreenState();
 }
 
 class _BackupScreenState extends ConsumerState<BackupScreen> {
+  late BackupChannel _channel;
   bool _busy = false;
+  bool _webdavBusy = false;
   ExportPhase? _phase;
   int _elapsed = 0;
   Timer? _ticker;
   ExportOutcome? _exported;
   ImportResult? _imported;
+
+  bool get _anyBusy => _busy || _webdavBusy;
+
+  @override
+  void initState() {
+    super.initState();
+    _channel = widget.initialChannel;
+  }
 
   /// 上一次导入的 Key 同步结果。null = 还没导入过 / 老包没带 Key。
   ({int restored, int cleared})? _keyRestore;
@@ -225,9 +239,9 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     final imported = _imported;
 
     return PopScope(
-      // 导出/导入跑完前不离开：导出是流式的，中途 dispose 会让 onPhase 的
+      // 导出/导入/WebDAV 传输跑完前不离开：导出是流式的，中途 dispose 会让 onPhase 的
       // setState 抛错，已写好的备份文件也会被 catch 删掉。
-      canPop: !_busy,
+      canPop: !_anyBusy,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
         _toast('正在处理，完成后会自动结束');
@@ -242,151 +256,175 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
             Spacing.six,
           ),
           children: <Widget>[
-            // ── 导出 ─────────────────────────────────────────
-            Panel(
-              title: '导出',
-              hint: '含媒体文件',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  FindrButton(
-                    title: _busy && _phase != null
-                        ? _phaseText(_phase!, _elapsed)
-                        : '导出并分享',
-                    loading: _busy,
-                    onPressed: _runExport,
-                  ),
-                  if (exported != null) ...<Widget>[
-                    const SizedBox(height: Spacing.three),
-                    Notice(
-                      title: '已生成 ${exported.fileName}',
-                      tone: NoticeTone.success,
-                      text:
-                          '卡片 ${exported.report.cards} · 分类 ${exported.report.categories} · '
-                          '位置 ${exported.report.locations} · 别名 ${exported.report.aliases}\n'
-                          '媒体 ${exported.report.mediaWritten}/${exported.report.mediaTotal} 个 · '
-                          '${_fmtBytes(exported.report.bytes)}'
-                          '${exported.report.mediaMissing.isEmpty ? '' : '\n注意：有 ${exported.report.mediaMissing.length} 个媒体文件在磁盘上已不存在，没能进包（DB 里仍引用着它们）'}',
-                    ),
-                    const SizedBox(height: Spacing.two),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: FindrButton(
-                        title: '再分享一次',
-                        variant: FindrButtonVariant.secondary,
-                        compact: true,
-                        expand: false,
-                        onPressed: () =>
-                            shareBackup(exported.path, exported.fileName),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
+            // ── 备份方式切换（本地 / WebDAV） ────────────────────
+            Row(
+              children: <Widget>[
+                FindrChip(
+                  label: '本地',
+                  canvas: true,
+                  active: _channel == BackupChannel.local,
+                  onPressed: _anyBusy
+                      ? null
+                      : () => setState(() => _channel = BackupChannel.local),
+                ),
+                const SizedBox(width: Spacing.two),
+                FindrChip(
+                  label: 'WebDAV',
+                  canvas: true,
+                  active: _channel == BackupChannel.webdav,
+                  onPressed: _anyBusy
+                      ? null
+                      : () => setState(() => _channel = BackupChannel.webdav),
+                ),
+              ],
             ),
 
-            // ── 导入 ─────────────────────────────────────────
-            Panel(
-              title: '导入',
-              hint: _fullImport ? '先清空本机，再完整恢复' : '保留本机，只合并备份',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Row(
+            // 两个视图用 Offstage 保活：来回切换时不丢失填写中的配置、已拉取的云端列表或本地状态。
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Offstage(
+                  offstage: _channel != BackupChannel.local,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      FindrChip(
-                        label: '增量导入',
-                        dense: true,
-                        active: !_fullImport,
-                        onPressed: () => setState(() => _fullImport = false),
+                      // ── 导出 ─────────────────────────────────────────
+                      Panel(
+                        title: '导出',
+                        hint: '含媒体文件',
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            FindrButton(
+                              title: _busy && _phase != null
+                                  ? _phaseText(_phase!, _elapsed)
+                                  : '导出并分享',
+                              loading: _busy,
+                              onPressed: _runExport,
+                            ),
+                            if (exported != null) ...<Widget>[
+                              const SizedBox(height: Spacing.three),
+                              Notice(
+                                title: '已生成 ${exported.fileName}',
+                                tone: NoticeTone.success,
+                                text:
+                                    '卡片 ${exported.report.cards} · 分类 ${exported.report.categories} · '
+                                    '位置 ${exported.report.locations} · 别名 ${exported.report.aliases}\n'
+                                    '媒体 ${exported.report.mediaWritten}/${exported.report.mediaTotal} 个 · '
+                                    '${_fmtBytes(exported.report.bytes)}'
+                                    '${exported.report.mediaMissing.isEmpty ? '' : '\n注意：有 ${exported.report.mediaMissing.length} 个媒体文件在磁盘上已不存在，没能进包（DB 里仍引用着它们）'}',
+                              ),
+                              const SizedBox(height: Spacing.two),
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: FindrButton(
+                                  title: '再分享一次',
+                                  variant: FindrButtonVariant.secondary,
+                                  compact: true,
+                                  expand: false,
+                                  onPressed: () =>
+                                      shareBackup(exported.path, exported.fileName),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
-                      const SizedBox(width: Spacing.two),
-                      FindrChip(
-                        label: '全量导入',
-                        dense: true,
-                        active: _fullImport,
-                        onPressed: () => setState(() => _fullImport = true),
+                      const SizedBox(height: Spacing.three),
+
+                      // ── 导入 ─────────────────────────────────────────
+                      Panel(
+                        title: '导入',
+                        hint: _fullImport ? '先清空本机，再完整恢复' : '保留本机，只合并备份',
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            Row(
+                              children: <Widget>[
+                                FindrChip(
+                                  label: '增量导入',
+                                  dense: true,
+                                  active: !_fullImport,
+                                  onPressed: () => setState(() => _fullImport = false),
+                                ),
+                                const SizedBox(width: Spacing.two),
+                                FindrChip(
+                                  label: '全量导入',
+                                  dense: true,
+                                  active: _fullImport,
+                                  onPressed: () => setState(() => _fullImport = true),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: Spacing.four),
+                            FindrButton(
+                              title: '选择备份文件',
+                              variant: FindrButtonVariant.secondary,
+                              onPressed: _pick,
+                            ),
+                            if (_picked != null) ...<Widget>[
+                              const SizedBox(height: Spacing.three),
+                              ListRow(title: _picked!.name),
+                              const SizedBox(height: Spacing.two),
+                              FindrButton(
+                                title: '开始导入',
+                                variant: FindrButtonVariant.primary,
+                                loading: _busy,
+                                onPressed: _import,
+                              ),
+                              const SizedBox(height: Spacing.two),
+                              FindrButton(
+                                title: '换一个文件',
+                                variant: FindrButtonVariant.ghost,
+                                onPressed: () => setState(() {
+                                  _picked = null;
+                                  _imported = null;
+                                }),
+                              ),
+                            ],
+                            if (imported != null) ...<Widget>[
+                              const SizedBox(height: Spacing.three),
+                              Notice(
+                                title:
+                                    '导入完成 · 备份来自 ${_fmtWhen(imported.manifestInfo.exportedAt)}',
+                                tone: NoticeTone.success,
+                                text: _importSummary(imported),
+                              ),
+                            ],
+                            if (_keyRestore != null &&
+                                (_keyRestore!.restored > 0 ||
+                                    _keyRestore!.cleared > 0)) ...<Widget>[
+                              const SizedBox(height: Spacing.two),
+                              Notice(
+                                title: 'API Key',
+                                tone: NoticeTone.info,
+                                text: _keyRestore!.restored > 0
+                                    ? '已恢复 ${_keyRestore!.restored} 个 Key'
+                                          '${_keyRestore!.cleared > 0 ? '，并清空 ${_keyRestore!.cleared} 个备份中不存在的 Key' : ''}。'
+                                    : '已清空 ${_keyRestore!.cleared} 个备份中不存在的 Key。',
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
+                      if (_note != null) ...<Widget>[
+                        const SizedBox(height: Spacing.three),
+                        Notice(text: _note!),
+                      ],
                     ],
                   ),
-                  const SizedBox(height: Spacing.four),
-                  FindrButton(
-                    title: '选择备份文件',
-                    variant: FindrButtonVariant.secondary,
-                    onPressed: _pick,
-                  ),
-                  if (_picked != null) ...<Widget>[
-                    const SizedBox(height: Spacing.three),
-                    ListRow(title: _picked!.name),
-                    const SizedBox(height: Spacing.two),
-                    FindrButton(
-                      title: '开始导入',
-                      variant: FindrButtonVariant.primary,
-                      loading: _busy,
-                      onPressed: _import,
-                    ),
-                    const SizedBox(height: Spacing.two),
-                    FindrButton(
-                      title: '换一个文件',
-                      variant: FindrButtonVariant.ghost,
-                      onPressed: () => setState(() {
-                        _picked = null;
-                        _imported = null;
-                      }),
-                    ),
-                  ],
-                  if (imported != null) ...<Widget>[
-                    const SizedBox(height: Spacing.three),
-                    Notice(
-                      title:
-                          '导入完成 · 备份来自 ${_fmtWhen(imported.manifestInfo.exportedAt)}',
-                      tone: NoticeTone.success,
-                      text: _importSummary(imported),
-                    ),
-                  ],
-                  if (_keyRestore != null &&
-                      (_keyRestore!.restored > 0 ||
-                          _keyRestore!.cleared > 0)) ...<Widget>[
-                    const SizedBox(height: Spacing.two),
-                    Notice(
-                      title: 'API Key',
-                      tone: NoticeTone.info,
-                      text: _keyRestore!.restored > 0
-                          ? '已恢复 ${_keyRestore!.restored} 个 Key'
-                                '${_keyRestore!.cleared > 0 ? '，并清空 ${_keyRestore!.cleared} 个备份中不存在的 Key' : ''}。'
-                          : '已清空 ${_keyRestore!.cleared} 个备份中不存在的 Key。',
-                    ),
-                  ],
-                ],
-              ),
-            ),
-
-            // ── WebDAV 云备份 ─────────────────────────────────
-            Panel(
-              title: 'WebDAV',
-              hint: _webDavHint(rt.webdav),
-              child: ListRow(
-                title: 'WebDAV 备份与恢复',
-                subtitle: _webDavSubtitle(rt.webdav),
-                onTap: _busy
-                    ? null
-                    : () async {
-                        await Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const WebDavScreen(),
-                          ),
-                        );
-                        if (mounted) setState(() {});
-                      },
-                right: Icon(
-                  Icons.chevron_right_rounded,
-                  size: 20,
-                  color: FindrColors.of(context).textMuted,
                 ),
-              ),
+                Offstage(
+                  offstage: _channel != BackupChannel.webdav,
+                  child: WebDavBackupSection(
+                    onBusyChanged: (busy) {
+                      if (!mounted || _webdavBusy == busy) return;
+                      setState(() => _webdavBusy = busy);
+                    },
+                  ),
+                ),
+              ],
             ),
-
-            if (_note != null) Notice(text: _note!),
           ],
         ),
       ),
@@ -430,19 +468,6 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     if (n < 1024) return '$n B';
     if (n < 1024 * 1024) return '${(n / 1024).toStringAsFixed(1)} KB';
     return '${(n / 1024 / 1024).toStringAsFixed(2)} MB';
-  }
-
-  String? _webDavHint(WebDavSettings? cfg) {
-    if (cfg == null || !cfg.configured) return null;
-    if (cfg.lastBackupAt != null) return '上次 ${_fmtWhen(cfg.lastBackupAt!)}';
-    return '已配置';
-  }
-
-  String? _webDavSubtitle(WebDavSettings? cfg) {
-    if (cfg == null || !cfg.configured) return null;
-    final host = Uri.tryParse(cfg.url)?.host ?? cfg.url;
-    final dir = cfg.remoteDir.isEmpty ? '/' : '/${cfg.remoteDir}';
-    return '$host$dir';
   }
 
   String _fmtWhen(String iso) {
